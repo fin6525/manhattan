@@ -1,0 +1,136 @@
+import { PlayerInput } from './PlayerController';
+
+/** Keys the game uses, so the page never scrolls or shifts focus instead. */
+const GAME_KEYS = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'KeyT', 'KeyM', 'KeyN', 'ShiftLeft', 'ShiftRight', 'Tab']);
+
+/** Keyboard and mouse. Codes, not letters, so any keyboard layout works. */
+export class Input {
+  /** Mouse is captured. */
+  locked = false;
+  onLock: (locked: boolean) => void = () => {};
+  onReset: () => void = () => {};
+  onTune: () => void = () => {};
+  onMute: () => void = () => {};
+  onMap: () => void = () => {};
+  /** Esc, when there was no captured mouse for the browser to let go of. */
+  onEscape: () => void = () => {};
+
+  /** True while a menu has the keyboard. */
+  menus: () => boolean = () => false;
+
+  private readonly down = new Set<string>();
+  /** Space presses and releases, in order; each physics step takes one. */
+  private readonly webEdges: boolean[] = [];
+  private web = false;
+  private dx = 0;
+  private dy = 0;
+  private dragging = false;
+  private wantsLock = false;
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    window.addEventListener('keydown', (e) => this.key(e, true));
+    window.addEventListener('keyup', (e) => this.key(e, false));
+    window.addEventListener('blur', () => this.releaseAll());
+    document.addEventListener('visibilitychange', () => document.hidden && this.releaseAll());
+
+    document.addEventListener('pointerlockchange', () => {
+      this.locked = document.pointerLockElement === this.canvas;
+      // Keys stay down: opening the drawer must not drop the web you hang on.
+      this.dragging = false;
+      this.onLock(this.locked);
+    });
+    // Dragging also turns the camera, for when the mouse cannot be captured.
+    canvas.addEventListener('mousedown', () => (this.dragging = true));
+    window.addEventListener('mouseup', () => (this.dragging = false));
+    window.addEventListener('mousemove', (e) => {
+      if (!this.locked && !this.dragging) return;
+      // Some browsers report one huge jump as the pointer locks; ignore those.
+      if (Math.abs(e.movementX) > 400 || Math.abs(e.movementY) > 400) return;
+      this.dx += e.movementX;
+      this.dy += e.movementY;
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  /** Asks the browser to capture the mouse. Must come from a click or a key. */
+  async capture(): Promise<boolean> {
+    this.wantsLock = true;
+    for (let attempt = 0; attempt < 2 && this.wantsLock; attempt++) {
+      try {
+        await this.canvas.requestPointerLock();
+        return true;
+      } catch {
+        // Chrome refuses for about a second after Esc, so give it one more go.
+        if (attempt === 0) await new Promise((done) => setTimeout(done, 1300));
+      }
+    }
+    return false;
+  }
+
+  free(): void {
+    this.wantsLock = false;
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  private key(e: KeyboardEvent, pressed: boolean): void {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.target instanceof HTMLInputElement && e.code !== 'KeyT' && !this.menus()) return;
+    // Menus keep their own keys: Space and Tab have work to do there.
+    if (this.menus()) {
+      if (pressed && !e.repeat && e.code === 'Escape') this.onEscape();
+      else if (pressed && !e.repeat && e.code === 'KeyM') this.onMap();
+      if (!pressed) this.lift(e.code);
+      return;
+    }
+    if (GAME_KEYS.has(e.code)) e.preventDefault();
+    if (e.repeat) return;
+    if (pressed) this.down.add(e.code);
+    else this.down.delete(e.code);
+    if (e.code === 'Space') this.webEdges.push(pressed);
+    if (pressed && e.code === 'KeyR') this.onReset();
+    if (pressed && e.code === 'KeyT') this.onTune();
+    if (pressed && e.code === 'KeyM') this.onMap();
+    if (pressed && e.code === 'KeyN') this.onMute();
+    if (pressed && e.code === 'Escape' && !this.locked) this.onEscape();
+  }
+
+  /** A key let go while a menu was up still counts. */
+  private lift(code: string): void {
+    if (this.down.delete(code) && code === 'Space') this.webEdges.push(false);
+  }
+
+  private releaseAll(): void {
+    if (this.down.has('Space')) this.webEdges.push(false);
+    this.down.clear();
+    this.dragging = false;
+  }
+
+  /** Mouse travel in pixels since the last call. */
+  takeLook(): { x: number; y: number } {
+    const out = { x: this.dx, y: this.dy };
+    this.dx = this.dy = 0;
+    return out;
+  }
+
+  /** Arrow keys turn the camera too: -1..1 on each axis. */
+  arrows(): { x: number; y: number } {
+    const on = (code: string) => (this.down.has(code) ? 1 : 0);
+    return { x: on('ArrowRight') - on('ArrowLeft'), y: on('ArrowDown') - on('ArrowUp') };
+  }
+
+  /** Fills `out` for one physics step. */
+  sample(out: PlayerInput): void {
+    const on = (code: string) => (this.down.has(code) ? 1 : 0);
+    out.moveX = on('KeyD') - on('KeyA');
+    out.moveY = on('KeyW') - on('KeyS');
+    out.dive = this.down.has('ShiftLeft') || this.down.has('ShiftRight');
+    out.webPressed = out.webReleased = false;
+    if (this.webEdges.length) {
+      const next = this.webEdges.shift()!;
+      out.webPressed = next && !this.web;
+      out.webReleased = !next && this.web;
+      this.web = next;
+    }
+    out.web = this.web;
+  }
+}

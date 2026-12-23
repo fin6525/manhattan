@@ -1,0 +1,145 @@
+# Manhattan
+
+**Play it now: <https://fin6525.github.io/manhattan/>** (you need a keyboard, and a mouse or trackpad)
+
+An original open-city game for the browser. Swing between buildings on real rope physics, climb them by hand, dive off them, or just walk around, dressed however you like. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
+
+## Run it on your own computer
+
+You need [Node.js](https://nodejs.org) 18 or newer (`node -v` to check).
+
+1. Open this folder in VS Code (**File → Open Folder**).
+2. Open the terminal (**Terminal → New Terminal**).
+3. Run:
+
+```sh
+npm run dev
+```
+
+That installs anything missing, then starts the game. Safari opens at <http://localhost:5173> on a Mac (your default browser elsewhere; start with `BROWSER="google chrome"` to pick another). No VS Code extensions are needed. Click **Play**.
+
+To start it without typing, click the ▷ next to **dev** in the **NPM Scripts** panel at the bottom of VS Code's Explorer (if it is hidden, turn it on from the Explorer's **…** menu). Edits to the code show up as soon as you save. Press `Ctrl+C` in the terminal to stop.
+
+`npm run build` makes a standalone version in `dist/`, and `npm run preview` serves it.
+
+Use your normal browser, not VS Code's built-in preview, because the preview cannot capture the mouse.
+
+## Controls
+
+| Key | What it does |
+| --- | --- |
+| **Space** | Hold to swing, let go to launch. A web never lets go by itself: keep holding and you swing back and forth (W pumps the swing). Tap in the air to zip forward. On a roof, street or wall, jump off (keep holding and the first web follows). With no wall above you, zips to a roof edge you are looking at. |
+| **W A S D** | Run, climb and steer. You start at a walk and build up to a run. In a swing, W drives forward and S pulls in for height. |
+| **Shift** | Sprint on the ground, dive in the air. A dive curves towards where you look. In a swing, lets out rope for a deeper arc. |
+| **Mouse** | Look and aim. The arrow keys work too, for playing on a trackpad. |
+| **M** | Map. Click a spot, or pick a place from the list, to go there. The game waits while it is open. |
+| **R** | Back to the starting ledge |
+| **N** | Sound on or off. The volume is in the tuning drawer. |
+| **T** | Tuning drawer. The city keeps running while you drag the sliders; click the city to take control again. |
+| **Esc** | Pause and free the mouse |
+
+**Climbing:** run or swing into a wall. Speed carries you up it, then you climb with hands and feet. W goes where you look, A and D go sideways, S goes down, no keys hangs on. Space jumps off, Shift lets go. At the top you pull yourself over.
+
+**The mini-map** in the corner can be clicked too, whenever the mouse is free: press Esc first, then click where you want to be. Clicking a building puts you on its roof.
+
+**Clothes:** choose **Clothes** on the start or pause menu. Tops, bottoms, shoes, hats, hair, a backpack or scarf, and colours for all of them. Your browser remembers the outfit.
+
+Getting speed: dive, fire a web near the bottom, hold it through the low point, and let go on the way up, about 35 degrees past the lowest point. Letting go there gives the biggest launch.
+
+## Where things are
+
+```
+index.html               page, HUD and start screen
+src/
+  main.ts                start-up, the frame loop, and how the parts connect
+  config.ts              every number that shapes the feel (the drawer edits these live)
+  renderer.ts            WebGL set-up, and lowering resolution if frames get slow
+  style.css
+  physics/
+    colliders.ts         the city as boxes in a grid: rays, floors, walls
+    rope.ts              the taut-rope constraint
+    anchors.ts           choosing where a web sticks
+    math.ts
+  player/
+    PlayerController.ts  AIR, SWING, ZIP, WALL and GROUND movement
+    Avatar.ts            the player's figure: picks the movement and turns the body
+    moves.ts             walking, climbing, falling, diving, swinging, as poses
+    rig.ts               the skeleton, limbs that reach for a point, momentum
+    body.ts              the shape of the body and of every piece of clothing
+    outfit.ts            what there is to wear, and remembering it
+    Scarf.ts  WebLines.ts  Input.ts
+  audio/
+    CityAudio.ts         wind, traffic, horns, sirens, birds, rooftop fans, web sounds
+  camera/
+    ChaseCamera.ts       lag, banking, speed-based field of view, push-in
+  city/
+    layout.ts            the plan: blocks, lots, heights, setbacks, street furniture
+    buildings.ts         plan to merged geometry, in chunks
+    materials.ts         facade shaders: reflections, rooms behind windows
+    textures.ts          all textures, painted on canvases
+    atmosphere.ts        sky, fog, sun, and the baked city-wide shadows
+    traffic.ts           cars driving down the avenues
+    ground.ts  props.ts  steam.ts  rng.ts  City.ts
+  ui/
+    MapView.ts           the mini-map, the big map and teleporting
+    Wardrobe.ts          the clothes menu
+    Hud.ts  Reticle.ts  TuningPanel.ts  DebugView.ts
+.github/workflows/
+  deploy.yml             builds and publishes the website
+```
+
+`physics/` and `PlayerController.ts` know nothing about graphics, so they can be changed or tested on their own.
+
+## How the body moves
+
+There are no animation files. `moves.ts` describes each movement as a pose worked out from a few numbers, and `rig.ts` makes them feel like one body:
+
+- **Feet and hands hold on to the world.** A planted foot travels back at exactly the speed the ground does, and a gripping hand stays where it gripped. The legs and arms are then solved to reach those points, so nothing skates. Walking, jogging and sprinting are one gait whose stride, contact time and lean change with speed.
+- **Momentum carries over.** When the movement changes, the gap between the old pose and the new one, and the speed every joint had, are kept and eased away. Hands, feet and head let go last, which is what makes a change look loose instead of switched.
+- **Weight.** The body turns on a spring, the knees take up landings, and in the air the limbs trail behind sudden changes of speed.
+
+## How the rope works
+
+Physics runs 120 times a second. Each step, gravity, steering and drag change the velocity `v`, the player moves, and then the rope has its say. With the player at `p`, the web stuck at `A` and rope length `L`:
+
+1. **Slack or tight?** If `|p − A| ≤ L` the rope is slack and does nothing.
+2. **Velocity.** Otherwise take the outward direction `n = (p − A) / |p − A|` and remove only the outward part of the motion: `v ← v − max(0, v·n) n`. What is left runs along the arc. That one line is what makes it a pendulum.
+3. **Position.** Move `p` back along `n` until it is `L` from `A`, by a limited distance per step.
+
+Four things keep that from feeling stiff or blowing up:
+
+- **Soft catch.** For the first quarter second after going tight, steps 2 and 3 are only partly applied and the rope pays out a little, so the path bends instead of snapping. Most of the speed that step 2 would throw away is turned along the arc.
+- **Slack is taken up**, down to 93% of the first length, so the rope bites near your closest approach to the anchor, when there is little outward speed to lose.
+- **Reel-in.** If the bottom of the arc would hit the street or a roof, the rope shortens in time, with a smooth ramp.
+- **Swing plane.** Webs stick to walls beside the street, so a true pendulum would slam you into them. The rope can reach any point on a sphere around `A`; cutting that sphere with the vertical plane you are travelling in gives a smaller circle centred above the street. The solver swings you on that circle. The web you see still goes to the real wall. At swing assist 0 this is off and you get the bare pendulum.
+
+## How a web picks its spot
+
+Shooting blind rays makes the target jump about, so `anchors.ts` works backwards:
+
+1. Work out the **direction of travel**: mostly momentum when fast, mostly camera when slow, nudged by A and D.
+2. Place an **ideal spot** in the air, ahead and above. Its distance grows with speed. Its slope depends on the room below you: plenty of room puts it far ahead for a deep swing, little room puts it overhead for a shallow one.
+3. Every wall in range offers the point on it that is **closest to that spot**.
+4. **Score** each offer by multiplying factors from 0 to 1: ahead of you, high enough, the right distance, not dead in your path, near where you look, on the side you steer to, and on the other side from the last web. Anything behind you scores 0.
+5. Take the best one with a **clear line of sight**.
+
+Tick **Show web search and rope** in the drawer to watch it: dots are the offers (red poor, green good), the cross is the ideal spot, and the blue lines run from the player to the solver's pivot and on to the real anchor.
+
+## Make it yours
+
+- **Feel:** drag sliders until it is right, then copy the numbers into `tuning` at the top of `src/config.ts`. `MOVE` and `SWING` below it hold the finer controls.
+- **Automatic webs:** tick **Webs let go by themselves** in the drawer to have a held web release at the top of each swing and roll into the next.
+- **More clothes:** add a name to `CHOICES` in `src/player/outfit.ts` and its shape to `src/player/body.ts`. The menu picks it up by itself.
+- **A different city:** change `CITY_SEED` in `src/city/City.ts`. The starting tower and the first few corners stay put; those are placed by hand (`OPENING` in `layout.ts`) so the first swing always works.
+- **Light:** `SUN_SLOPE` (sun height) and the colours in `citySky()` are at the top of `src/city/atmosphere.ts`.
+
+## The website
+
+Every push to `main` builds the game and publishes it to GitHub Pages (**Settings → Pages → Source: GitHub Actions**). Progress shows under the repository's **Actions** tab, and the new version is live a minute or two later.
+
+## If something is wrong
+
+- **`command not found: npm`**: install Node.js from the link above, then open a new terminal.
+- **The mouse will not lock**: Chrome refuses for about a second after Esc. The game tries again by itself; if that fails, click the city.
+- **No sound**: press N, check the volume in the drawer, and check that the tab is not muted. Browsers only allow sound after you click Play.
+- **Low frame rate**: open the drawer and read the numbers at the bottom. The game lowers its resolution by itself when frames get slow. Make sure hardware acceleration is on in your browser's settings. macOS Low Power Mode can hold browsers to 30 frames a second.

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Manhattan</title>
+    <meta name="description" content="Swing, climb and dive across an open city in your browser. Everything you see and hear is generated in code." />
+    <meta name="theme-color" content="#0c1114" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2300694e'/><path d='M6 26V14h6v12M13 26V6h7v20M21 26V11h5v15' fill='white'/></svg>" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="view" aria-label="3D view of the city"></canvas>
+    <div id="rush" aria-hidden="true"></div>
+    <div id="blink" aria-hidden="true"></div>
+
+    <div id="hud">
+      <span id="state" class="sign">ROOF</span>
+      <p class="speed"><span id="speed">0</span><small>mph</small></p>
+      <p class="altitude"><span id="altitude">0</span> m up</p>
+      <p id="muted" class="altitude" hidden>Sound off</p>
+    </div>
+
+    <section id="prompt" aria-label="Start">
+      <div class="panel" id="menu">
+        <h1 class="sign">Manhattan</h1>
+        <p class="lede">Swing, climb and dive across the city. Step off the ledge and hold Space.</p>
+        <dl>
+          <dt>Space</dt>
+          <dd>Hold to swing, let go to launch, tap to zip</dd>
+          <dt>W A S D</dt>
+          <dd>Run, climb and steer</dd>
+          <dt>Shift</dt>
+          <dd>Sprint, or dive in the air</dd>
+          <dt>Mouse</dt>
+          <dd>Look around (arrow keys work too)</dd>
+          <dt>M</dt>
+          <dd>Map: click a spot to go there</dd>
+          <dt>R</dt>
+          <dd>Back to the starting ledge</dd>
+          <dt>N, T, Esc</dt>
+          <dd>Sound, tuning, pause</dd>
+        </dl>
+        <div class="actions">
+          <button id="play" type="button">Play</button>
+          <button id="dress" type="button" class="quiet">Clothes</button>
+          <button id="show-map" type="button" class="quiet" hidden>Map</button>
+        </div>
+        <p id="note" role="status"></p>
+      </div>
+
+      <div class="panel" id="wardrobe" role="group" aria-label="Clothes" hidden>
+        <h2>Clothes</h2>
+        <p class="hint">Drag the figure to turn it round.</p>
+        <div id="wardrobe-body"></div>
+        <div class="actions">
+          <button id="wardrobe-done" type="button">Done</button>
+          <button id="wardrobe-random" type="button" class="quiet">Surprise me</button>
+        </div>
+      </div>
+    </section>
+
+    <button id="minimap" type="button" aria-label="Map. Click a spot to go there, or press M for the whole city">
+      <canvas id="minimap-view" aria-hidden="true"></canvas>
+      <span aria-hidden="true">M</span>
+    </button>
+
+    <section id="map" role="dialog" aria-modal="true" aria-label="Map of the city" hidden>
+      <div class="sheet">
+        <canvas id="map-view" aria-label="Map of the city. The list beside it goes to the same kinds of places."></canvas>
+        <div class="legend">
+          <h2>Map</h2>
+          <p id="map-about" role="status"></p>
+          <ul id="map-places"></ul>
+          <button id="map-close" type="button" class="quiet">Close</button>
+        </div>
+      </div>
+    </section>
+
+    <aside id="tuning" aria-label="Tuning">
+      <button id="tuning-tab" type="button" aria-expanded="false" aria-controls="tuning-body">Tuning</button>
+      <div id="tuning-body" inert></div>
+    </aside>
+
+    <noscript>This game needs JavaScript.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,75 @@
+import { PlayerController } from '../player/PlayerController';
+
+const el = <T extends HTMLElement>(id: string): T => {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing #${id} in index.html`);
+  return node as T;
+};
+
+export type Prompt = 'start' | 'paused' | 'none';
+
+/** Speed, height and state in the corner, and the click-to-play prompt. */
+export class Hud {
+  onPlay: () => void = () => {};
+  onDress: () => void = () => {};
+  onMap: () => void = () => {};
+  private readonly map = el('show-map');
+  private readonly menu = el('menu');
+  private readonly speed = el('speed');
+  private readonly altitude = el('altitude');
+  private readonly state = el('state');
+  private readonly prompt = el('prompt');
+  private readonly play = el<HTMLButtonElement>('play');
+  private readonly note = el('note');
+  private readonly rush = el('rush');
+  private readonly muted = el('muted');
+  private shown = 0;
+  private last = '';
+
+  constructor() {
+    this.play.addEventListener('click', () => this.onPlay());
+    this.prompt.addEventListener('click', (e) => {
+      if (e.target === this.prompt && !document.body.classList.contains('dressing')) this.onPlay();
+    });
+    el('dress').addEventListener('click', () => this.onDress());
+    this.map.addEventListener('click', () => this.onMap());
+  }
+
+  setPrompt(prompt: Prompt, note = ''): void {
+    this.prompt.hidden = prompt === 'none';
+    document.body.classList.toggle('playing', prompt === 'none');
+    this.play.textContent = prompt === 'paused' ? 'Carry on' : 'Play';
+    this.note.textContent = note;
+    this.map.hidden = prompt !== 'paused';
+    if (prompt !== 'start') document.body.classList.add('started');
+    if (prompt === 'none') this.play.blur();
+  }
+
+  /** Swaps the main menu for the clothes and back. */
+  setDressing(on: boolean): void {
+    this.menu.hidden = on;
+    document.body.classList.toggle('dressing', on);
+    if (!on) el('dress').focus({ preventScroll: true });
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted.hidden = !muted;
+  }
+
+  update(dt: number, p: PlayerController): void {
+    // Metres per second to miles per hour. Eased, so the digits can be read.
+    this.shown += (p.speed * 2.23694 - this.shown) * Math.min(1, dt * 12);
+    const speed = String(Math.round(this.shown));
+    const altitude = String(Math.max(0, Math.round(p.altitude)));
+    const state = p.state === 'GROUND' ? (p.onStreet ? 'STREET' : 'ROOF') : p.state;
+    const line = `${speed} ${altitude} ${state}`;
+    if (line !== this.last) {
+      this.last = line;
+      this.speed.textContent = speed;
+      this.altitude.textContent = altitude;
+      if (this.state.textContent !== state) this.state.textContent = state;
+    }
+    // Edges of the view darken a little at speed.
+    this.rush.style.opacity = String(Math.min(1, Math.max(0, (p.speed - 30) / 45)).toFixed(2));
+  }
+}

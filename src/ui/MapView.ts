@@ -1,0 +1,258 @@
+import { CityPlan, GRID, LAND, NORTH, PARK, Rect, WEST } from '../city/layout';
+
+/** Pixels per metre of the drawing that both maps are cut from. */
+const SCALE = 0.8;
+/** Metres from the middle of the mini-map to its edge. */
+const MINI_REACH = 210;
+
+export interface Place {
+  name: string;
+  x: number;
+  z: number;
+}
+
+export interface MapSubject {
+  x: number;
+  z: number;
+  /** Which way the camera looks. */
+  yaw: number;
+}
+
+const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+/**
+ * The mini-map in the corner and the big one that M opens. North is up on both.
+ * Clicking either asks the game to put the player there.
+ */
+export class MapView {
+  open = false;
+  /** Asked to go somewhere. Returns false if nobody can stand there. */
+  onGo: (x: number, z: number) => boolean = () => false;
+  /** Height of the ground or roof at a spot, or null over water. */
+  heightAt: (x: number, z: number) => number | null = () => 0;
+  onToggle: (open: boolean) => void = () => {};
+
+  private readonly art: HTMLCanvasElement;
+  private readonly mini = el<HTMLButtonElement>('minimap');
+  private readonly miniCanvas = el<HTMLCanvasElement>('minimap-view');
+  private readonly root = el('map');
+  private readonly big = el<HTMLCanvasElement>('map-view');
+  private readonly about = el('map-about');
+  private readonly list = el('map-places');
+  private readonly me: MapSubject = { x: 0, z: 0, yaw: 0 };
+  private aim: { x: number; z: number } | null = null;
+  private clock = 0;
+
+  constructor(plan: CityPlan) {
+    this.art = drawCity(plan);
+    this.mini.addEventListener('click', (e) => {
+      // From the keyboard there is no spot to go to: open the big map instead.
+      if (e.detail === 0) return this.onToggle(true);
+      const r = this.mini.getBoundingClientRect();
+      const k = (MINI_REACH * 2) / r.width;
+      this.go(this.me.x + (e.clientX - r.left - r.width / 2) * k, this.me.z + (e.clientY - r.top - r.height / 2) * k);
+    });
+    el('map-close').addEventListener('click', () => this.onToggle(false));
+    this.root.addEventListener('click', (e) => e.target === this.root && this.onToggle(false));
+    this.big.addEventListener('pointermove', (e) => this.point(this.toWorld(e)));
+    this.big.addEventListener('pointerleave', () => this.point(null));
+    this.big.addEventListener('click', (e) => {
+      const { x, z } = this.toWorld(e);
+      this.go(x, z);
+    });
+    for (const place of places(plan)) {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = place.name;
+      button.addEventListener('click', () => this.go(place.x, place.z));
+      for (const on of ['pointerenter', 'focus']) button.addEventListener(on, () => this.point(place));
+      for (const off of ['pointerleave', 'blur']) button.addEventListener(off, () => this.point(null));
+      item.append(button);
+      this.list.append(item);
+    }
+    window.addEventListener('resize', () => this.open && this.paint());
+  }
+
+  setOpen(open: boolean): void {
+    this.open = open;
+    this.root.hidden = !open;
+    this.aim = null;
+    if (open) {
+      this.paint();
+      this.describe();
+      this.list.querySelector('button')?.focus({ preventScroll: true });
+    }
+  }
+
+  update(dt: number, me: MapSubject): void {
+    Object.assign(this.me, me);
+    this.clock += dt;
+    if (this.clock < 1 / 30) return;
+    this.clock = 0;
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    const size = Math.round(this.miniCanvas.clientWidth * ratio);
+    if (size === 0) return;
+    if (this.miniCanvas.width !== size) this.miniCanvas.width = this.miniCanvas.height = size;
+    const c = this.miniCanvas.getContext('2d')!;
+    const reach = MINI_REACH * SCALE;
+    c.fillStyle = WATER;
+    c.fillRect(0, 0, size, size);
+    c.drawImage(this.art, (me.x - LAND.x0) * SCALE - reach, (me.z - LAND.z0) * SCALE - reach, reach * 2, reach * 2, 0, 0, size, size);
+    marker(c, size / 2, size / 2, me.yaw, 8.5 * ratio);
+  }
+
+  private go(x: number, z: number): void {
+    if (!this.onGo(x, z)) {
+      this.about.textContent = 'That is the river. Pick a spot on land.';
+    }
+  }
+
+  private toWorld(e: MouseEvent): { x: number; z: number } {
+    const r = this.big.getBoundingClientRect();
+    return {
+      x: LAND.x0 + ((e.clientX - r.left) / r.width) * (LAND.x1 - LAND.x0),
+      z: LAND.z0 + ((e.clientY - r.top) / r.height) * (LAND.z1 - LAND.z0),
+    };
+  }
+
+  private point(at: { x: number; z: number } | null): void {
+    this.aim = at;
+    this.paint();
+    this.describe();
+  }
+
+  private describe(): void {
+    if (!this.aim) {
+      this.about.textContent = 'Click anywhere to go there.';
+      return;
+    }
+    const h = this.heightAt(this.aim.x, this.aim.z);
+    this.big.style.cursor = h === null ? 'not-allowed' : 'crosshair';
+    this.about.textContent = h === null ? 'River' : h < 1 ? 'Street level' : `Rooftop, ${Math.round(h)} m up`;
+  }
+
+  private paint(): void {
+    const { big, me } = this;
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.round(big.clientWidth * ratio);
+    const h = Math.round(big.clientHeight * ratio);
+    if (big.width !== w || big.height !== h) {
+      big.width = w;
+      big.height = h;
+    }
+    const c = big.getContext('2d')!;
+    const k = w / (LAND.x1 - LAND.x0);
+    c.imageSmoothingQuality = 'high';
+    c.drawImage(this.art, 0, 0, w, h);
+    marker(c, (me.x - LAND.x0) * k, (me.z - LAND.z0) * k, me.yaw, 9 * ratio);
+    if (this.aim) {
+      const [x, y] = [(this.aim.x - LAND.x0) * k, (this.aim.z - LAND.z0) * k];
+      c.lineWidth = 2 * ratio;
+      for (const [r, colour] of [[9, '#0c1114'], [7, '#ffffff']] as const) {
+        c.strokeStyle = colour;
+        c.beginPath();
+        c.arc(x, y, r * ratio, 0, Math.PI * 2);
+        c.stroke();
+      }
+    }
+  }
+}
+
+const WATER = '#17313c';
+
+/** An arrowhead that points where the camera looks. */
+function marker(c: CanvasRenderingContext2D, x: number, y: number, yaw: number, r: number): void {
+  c.save();
+  c.translate(x, y);
+  // Yaw 0 looks south, which is down on the map.
+  c.rotate(Math.PI - yaw);
+  c.beginPath();
+  c.moveTo(0, -r * 1.25);
+  c.lineTo(r * 0.85, r);
+  c.lineTo(0, r * 0.5);
+  c.lineTo(-r * 0.85, r);
+  c.closePath();
+  c.fillStyle = '#ffb02e';
+  c.strokeStyle = '#0c1114';
+  c.lineWidth = r * 0.26;
+  c.lineJoin = 'round';
+  c.stroke();
+  c.fill();
+  c.restore();
+}
+
+function drawCity(plan: CityPlan): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round((LAND.x1 - LAND.x0) * SCALE);
+  canvas.height = Math.round((LAND.z1 - LAND.z0) * SCALE);
+  const c = canvas.getContext('2d')!;
+  c.scale(SCALE, SCALE);
+  c.translate(-LAND.x0, -LAND.z0);
+  const rect = (r: Rect, colour: string, grow = 0) => {
+    c.fillStyle = colour;
+    c.fillRect(r.x0 - grow, r.z0 - grow, r.x1 - r.x0 + grow * 2, r.z1 - r.z0 + grow * 2);
+  };
+  rect(LAND, '#8d9a94');
+  // Everything inside the promenade starts as road.
+  rect({ x0: WEST - GRID.avenue / 2, x1: -WEST + GRID.avenue / 2, z0: NORTH - GRID.street / 2, z1: -NORTH + GRID.street / 2 }, '#39454a');
+  for (const s of plan.slabs) rect(s, '#75827f');
+  for (const p of plan.plazas) rect(p, '#9aa59f');
+  rect(plan.park, '#4e7650');
+  c.fillStyle = '#5f8a5c';
+  c.beginPath();
+  c.ellipse((plan.park.x0 + plan.park.x1) / 2, (plan.park.z0 + plan.park.z1) / 2, 62, 120, 0, 0, Math.PI * 2);
+  c.fill();
+  for (const t of plan.trees) {
+    if (t.x < plan.park.x0 || t.x > plan.park.x1 || t.z < plan.park.z0 || t.z > plan.park.z1) continue;
+    c.fillStyle = t.hue > 0.6 ? '#8a7a3e' : '#3c6242';
+    c.beginPath();
+    c.arc(t.x, t.z, 3.4 * t.scale, 0, Math.PI * 2);
+    c.fill();
+  }
+  // Roofs: the taller, the paler. A thin shadow to the south-east gives them height.
+  for (const b of plan.buildings) {
+    for (const t of b.tiers) {
+      const lift = Math.min(6, 1 + (t.y1 - t.y0) / 34);
+      rect({ x0: t.x0 + lift, x1: t.x1 + lift, z0: t.z0 + lift, z1: t.z1 + lift }, 'rgb(12 17 20 / 0.34)');
+    }
+    for (const t of b.tiers) {
+      const v = Math.min(1, t.y1 / 235);
+      const mix = (a: number, z: number) => Math.round(a + (z - a) * v ** 0.75);
+      rect(t, `rgb(${mix(104, 247)} ${mix(112, 238)} ${mix(116, 220)})`);
+      c.strokeStyle = 'rgb(12 17 20 / 0.4)';
+      c.lineWidth = 0.9;
+      c.strokeRect(t.x0, t.z0, t.x1 - t.x0, t.z1 - t.z0);
+    }
+  }
+  return canvas;
+}
+
+/** Spots worth a visit, found in the plan rather than written down. */
+function places(plan: CityPlan): Place[] {
+  const middle = (r: Rect) => ({ x: (r.x0 + r.x1) / 2, z: (r.z0 + r.z1) / 2 });
+  /** The tallest building between two rows of blocks, on a clear bit of its roof. */
+  const tallest = (r0: number, r1: number) => {
+    const z = (r: number) => NORTH + r * GRID.pitchZ;
+    let best = plan.buildings[0];
+    let height = 0;
+    for (const b of plan.buildings) {
+      const top = b.tiers[b.tiers.length - 1];
+      if (b.crown !== 'none' || top.z0 < z(r0) || top.z1 > z(r1) || top.y1 <= height) continue;
+      best = b;
+      height = top.y1;
+    }
+    const top = best.tiers[best.tiers.length - 1];
+    return { x: middle(top).x, z: top.z1 - 0.25 };
+  };
+  return [
+    { name: 'Starting ledge', x: plan.perch.x, z: plan.perch.z },
+    { name: 'Park meadow', ...middle(plan.park) },
+    { name: 'Uptown rooftops', ...tallest(0, 2) },
+    { name: 'Midtown towers', ...tallest(PARK.r1 + 1, 16) },
+    { name: 'Downtown towers', ...tallest(20, GRID.rows) },
+    { name: 'West waterfront', x: LAND.x0 + 6, z: 0 },
+    { name: 'Bridge view', x: LAND.x1 - 6, z: 560 },
+    { name: 'Southern tip', x: 60, z: LAND.z1 - 6 },
+  ];
+}

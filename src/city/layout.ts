@@ -1,4 +1,6 @@
-import { ColliderWorld, PROP, SMALL } from '../physics/colliders';
+import { COVERED, ColliderWorld, PROP, SMALL } from '../physics/colliders';
+import { DOORWAY, FURNITURE, HOME, TERRACE, WAKE, WINDOWS, inside } from './home';
+import { SHAPES, kindOf } from '../cars/kinds';
 import { Rng } from './rng';
 
 /**
@@ -64,6 +66,8 @@ export interface Building {
   lip: number;
   crown: 'none' | 'spire' | 'mast';
   shops: boolean;
+  /** A gap in one tier's south wall, for the apartment to look out of. */
+  gap?: { tier: number; x0: number; x1: number; y1: number };
 }
 
 /** Sides of a box, in the order the renderer uses: +X, -X, +Z, -Z. */
@@ -109,7 +113,9 @@ export interface CityPlan {
   slabs: Rect[];
   park: Rect;
   plazas: Rect[];
+  /** The ledge outside the apartment, and where you wake up inside it. */
   perch: { x: number; y: number; z: number; yaw: number };
+  home: { x: number; y: number; z: number; yaw: number };
 }
 
 export function blockRect(c: number, r: number): Rect {
@@ -194,6 +200,7 @@ export function generateCity(seed: number): CityPlan {
     },
     plazas: [],
     perch: { x: 0, y: 0, z: 0, yaw: 0 },
+    home: { x: WAKE.x, y: HOME.floor, z: inside(WAKE.d), yaw: WAKE.yaw },
   };
 
   for (let r = 0; r < GRID.rows; r++) {
@@ -514,6 +521,7 @@ function startingTower(plan: CityPlan, rng: Rng): void {
     lip: 1,
     crown: 'spire',
     shops: true,
+    gap: { tier: 2, x0: HOME.x0, x1: HOME.x1, y1: HOME.ceiling },
   });
   plan.perch = { x: 0, y: 118, z: waist.z1 - 0.25, yaw: 0 };
 }
@@ -601,13 +609,6 @@ function furnishStreets(plan: CityPlan, rng: Rng): void {
 /** Height of the kerb. */
 export const KERB = 0.15;
 
-/** A car's `hue` also decides what it is. */
-export const isCab = (s: Spot): boolean => s.hue < 0.32;
-export const isVan = (s: Spot): boolean => s.hue > 0.88;
-
-/** Half-length, half-width and height of a car, by kind. */
-export const carSize = (s: Spot) => (isVan(s) ? { l: 2.95, w: 1, h: 2.2 } : { l: 2.3, w: 0.92, h: 1.58 });
-
 /**
  * Stacks of [half-width, bottom, top] boxes, matching the models in props.ts.
  * The steps of a spire are low enough to climb.
@@ -624,10 +625,32 @@ export function cornice(b: Building): number {
   return masonry ? (height < 75 ? 0.55 : 0.28) : 0.06;
 }
 
+/** The apartment's walls, window frames and furniture, in the shell of its tier. */
+function buildHome(world: ColliderWorld, t: Tier): void {
+  const { x0, x1, z0, z1, front, terrace, floor, ceiling } = HOME;
+  const wall = (ax: number, az: number, bx: number, bz: number, y0 = terrace, y1 = ceiling) => world.addBox(ax, y0, az, bx, y1, bz, COVERED, 0, 0, t.y1);
+  wall(t.x0, t.z0, x0, t.z1);
+  wall(x1, t.z0, t.x1, t.z1);
+  wall(x0, t.z0, x1, z0);
+  // The window wall is solid but for the doorway.
+  wall(x0, z1, DOORWAY.x0, front);
+  wall(DOORWAY.x1, z1, x1, front);
+  wall(DOORWAY.x0, z1, DOORWAY.x1, front, floor + WINDOWS[1].y1 - 0.65);
+  world.addBox(x0, terrace - 1, z0, x1, floor, front, SMALL);
+  for (const [ax, bx, d0, d1, top] of FURNITURE) world.addBox(ax, floor, inside(d1), bx, floor + top, inside(d0), SMALL);
+  for (const [ax, bx, az, bz, top] of TERRACE) world.addBox(ax, terrace, az, bx, terrace + top, bz, SMALL);
+  world.room = { x0, x1, z0, z1: front, y0: terrace - 0.5, y1: ceiling };
+}
+
 export function buildColliders(plan: CityPlan): ColliderWorld {
   const world = new ColliderWorld();
   for (const b of plan.buildings) {
-    b.tiers.forEach((t) => world.addBox(t.x0, t.y0, t.z0, t.x1, t.y1, t.z1, 0, b.lip, cornice(b)));
+    b.tiers.forEach((t, i) => {
+      // The tier with the apartment starts above its ceiling; the rest is walls.
+      const y0 = b.gap?.tier === i ? b.gap.y1 : t.y0;
+      world.addBox(t.x0, y0, t.z0, t.x1, t.y1, t.z1, 0, b.lip, cornice(b));
+      if (b.gap?.tier === i) buildHome(world, t);
+    });
   }
   for (const r of plan.roofBoxes) world.addBox(r.x0, r.y0, r.z0, r.x1, r.y1, r.z1, PROP);
   const stack = (s: Spot, boxes: number[][]) => {
@@ -640,10 +663,11 @@ export function buildColliders(plan: CityPlan): ColliderWorld {
   for (const m of plan.masts) stack(m, m.hue > 0.5 ? SPIRE : MAST);
   for (const s of plan.slabs) world.addBox(s.x0, 0, s.z0, s.x1, KERB, s.z1, SMALL);
   world.addBox(plan.park.x0, 0, plan.park.z0, plan.park.x1, KERB, plan.park.z1, SMALL);
+  world.parkedFrom = world.count;
   for (const c of plan.cars) {
     // Cars only ever point along one of the two axes.
     const across = Math.abs(Math.sin(c.turn)) > 0.5;
-    const size = carSize(c);
+    const size = SHAPES[kindOf(c)];
     const hx = across ? size.l : size.w;
     const hz = across ? size.w : size.l;
     world.addBox(c.x - hx, 0, c.z - hz, c.x + hx, size.h, c.z + hz, SMALL);

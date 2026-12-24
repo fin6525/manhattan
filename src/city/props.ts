@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { cityLit, ShadeMaps } from './atmosphere';
 import { CHUNK, chunkOf } from './buildings';
-import { CityPlan, GRID, Spot, WATER_TOWER, isCab, isVan } from './layout';
+import { KINDS, kindOf, paintOf } from '../cars/kinds';
+import { farCar, streetCar } from '../cars/model';
+import { CityPlan, GRID, Spot, WATER_TOWER } from './layout';
 import { Rng } from './rng';
-import { LANE_FADE, Traffic } from './traffic';
+import { Traffic } from './traffic';
 
 /**
  * Small repeated things, drawn as instances: water towers, trees, cars, street
@@ -146,41 +148,6 @@ if (vColor.a > 0.5) {
 }
 `;
 
-/** `kind`: 0 = saloon, 1 = cab with a roof sign, 2 = van. Faces +Z. */
-function car(kind: number): THREE.BufferGeometry {
-  const paint: Rgb = [1, 1, 1];
-  const glass: Rgb = [0.05, 0.06, 0.07];
-  const black: Rgb = [0.03, 0.03, 0.03];
-  const van = kind === 2;
-  const taper = (g: THREE.BufferGeometry, k: number, kz: number, h: number) => {
-    const p = g.attributes.position;
-    for (let i = 0; i < p.count; i++) if (p.getY(i) > 0) p.setXYZ(i, p.getX(i) * k, h, p.getZ(i) * kz);
-    g.computeVertexNormals();
-    return g;
-  };
-  const parts = van
-    ? [
-        part(box(1.95, 1.75, 5.2), paint, 0, 1.35, -0.2),
-        part(taper(box(1.9, 0.8, 0.9), 0.86, 0.4, 0.4), glass, 0, 1.75, 2.55),
-        part(box(1.95, 0.75, 0.9), paint, 0, 0.85, 2.75),
-      ]
-    : [
-        part(box(1.82, 0.5, 4.6), paint, 0, 0.62, 0),
-        part(box(1.76, 0.24, 4.2), paint, 0, 0.9, 0.05),
-        part(taper(box(1.66, 0.56, 2.7), 0.8, 0.66, 0.28), glass, 0, 1.29, -0.2),
-        part(box(1.3, 0.05, 1.72), paint, 0, 1.585, -0.2),
-      ];
-  if (kind === 1) parts.push(part(box(0.62, 0.2, 0.28), [2.4, 2.2, 1.5], 0, 1.72, -0.1));
-  const nose = van ? 3.22 : 2.31;
-  const tail = van ? -2.81 : -2.31;
-  for (const s of [-1, 1]) {
-    parts.push(part(box(0.34, 0.14, 0.04), [2.6, 2.4, 2], s * 0.66, 0.74, nose));
-    parts.push(part(box(0.34, 0.14, 0.04), [2.6, 0.18, 0.12], s * 0.66, 0.78, tail));
-    for (const z of [-1.42, 1.42]) parts.push(part(tube(0.33, 0.33, 0.24, 9), black, s * 0.84, 0.33, z, 0, 0, Math.PI / 2));
-  }
-  return join(parts);
-}
-
 function lamp(): THREE.BufferGeometry {
   const c: Rgb = [0.2, 0.22, 0.21];
   return join([
@@ -233,11 +200,6 @@ function farFireEscape(): THREE.BufferGeometry {
   ]);
 }
 
-/** Two boxes. At 200 m nobody can tell. */
-function farCar(): THREE.BufferGeometry {
-  return join([part(box(1.84, 0.72, 4.6), [1, 1, 1], 0, 0.7, 0), part(box(1.5, 0.52, 2.2), [0.16, 0.16, 0.17], 0, 1.3, -0.2)]);
-}
-
 function farTree(): THREE.BufferGeometry {
   const g = part(new THREE.IcosahedronGeometry(2.2, 0), [0.74, 0.74, 0.74], 0, 4.5, 0);
   const pos = g.attributes.position;
@@ -248,14 +210,22 @@ function farTree(): THREE.BufferGeometry {
   return g;
 }
 
-const CAR_PAINT = [0x15171a, 0x24282d, 0x8e9499, 0xd9dad6, 0xb9bdc0, 0x3b4550, 0x5b1f1c, 0x1d3444, 0x6b6a5e];
 const LEAVES = [0x55652e, 0x66702f, 0x7a7a33, 0x96832f, 0xb07a2a, 0xa65f27, 0x5c6b34, 0x4d5f30];
 
 export interface Props {
   group: THREE.Group;
   /** Skips chunks with nothing to show. */
   update(eye: THREE.Vector3): void;
+  /** Shows or hides a parked car, by its number in the plan. */
+  showParked(i: number, on: boolean): void;
+  /** Tips a lamp post or a traffic light over, by an angle. */
+  lean(kind: 'lamp' | 'signal' | 'tree', i: number, dx: number, dz: number, angle: number): void;
 }
+
+/** How far away cars are drawn in full. */
+const NEAR_CAR = 62;
+/** Most cars of one kind drawn in full at once. */
+const POOL = 110;
 
 /** Detailed props are grouped by the block pair, distant ones by the big chunks. */
 const FINE = { columns: 1, rows: 2 };
@@ -271,20 +241,44 @@ const LOD_VERTEX = /* glsl */ `
   if (lodDistance < LOD_FROM || lodDistance >= LOD_TO) transformed = vec3(0.0);
 #endif
 `;
-/**
- * Traffic: the same sum as in traffic.ts, so what you see is what you hit. Cars
- * face the way they drive, so moving is a shift along their own Z.
- */
+/** Traffic: how far each car has driven comes from traffic.ts, frame by frame. */
 const DRIVE_VERTEX = /* glsl */ `
-  float driven = mod(lane.x + trafficTime * lane.z, lane.y);
-  transformed *= smoothstep(0.0, LANE_FADE, min(driven, lane.y - driven));
-  transformed.z += driven - lane.x;
+  if (axle.x > 0.0) {
+    float turned = drive.x / axle.x;
+    vec2 spoke = transformed.yz - axle;
+    transformed.yz = axle + vec2(spoke.x * cos(turned) - spoke.y * sin(turned), spoke.x * sin(turned) + spoke.y * cos(turned));
+  }
+  transformed *= drive.y;
+  #ifdef SHIFTED
+    transformed.z += drive.x;
+  #endif
 `;
 const DRIVE_LOD = /* glsl */ `
-  float lodDistance = distance((modelMatrix * instanceMatrix * vec4(0.0, 0.0, driven - lane.x, 1.0)).xyz, cameraPosition);
+  #ifdef SHIFTED
+    float lodDistance = distance((modelMatrix * instanceMatrix * vec4(0.0, 0.0, drive.x, 1.0)).xyz, cameraPosition);
+  #else
+    float lodDistance = distance((modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz, cameraPosition);
+  #endif
   if (lodDistance < LOD_FROM || lodDistance >= LOD_TO) transformed = vec3(0.0);
 `;
+/** Only the white parts of a car are painted: lights, tyres and glass keep their own colour. */
+const paintOnly = <T extends THREE.Material>(m: T): T => {
+  const inner = m.onBeforeCompile;
+  m.onBeforeCompile = (shader, gl) => {
+    inner.call(m, shader, gl);
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <color_vertex>',
+      `#include <color_vertex>
+      #ifdef USE_INSTANCING_COLOR
+        if (abs(color.r - 1.0) + abs(color.g - 1.0) + abs(color.b - 1.0) > 0.01) vColor.xyz = color.xyz;
+      #endif`,
+    );
+  };
+  return m;
+};
 const LAMPLIGHT = 'totalEmissiveRadiance += max(vColor.rgb - 1.4, 0.0) * 0.55;';
+/** Car windows are the only bluish black there is: make them shine. */
+export const CAR_GLASS = 'if (vColor.b - vColor.r > 0.012 && vColor.b < 0.08) { roughnessFactor = 0.06; metalnessFactor = 0.55; }';
 
 type Finish = 'matte' | 'paint' | 'leaves';
 
@@ -293,6 +287,7 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
   const finish = (kind: Finish, from: number, to: number) => {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: kind === 'paint' ? 0.32 : 0.9, metalness: kind === 'paint' ? 0.25 : 0 });
     m.defines = { ...m.defines, LOD_FROM: from.toFixed(1), LOD_TO: to.toFixed(1) };
+    if (kind === 'paint') return paintOnly(cityLit(m, maps, 'parked', { vertex: LOD_VERTEX, detail: LAMPLIGHT + CAR_GLASS }));
     return kind === 'leaves'
       ? cityLit(m, maps, 'leaves', { vertex: LOD_VERTEX, declarations: LEAF_NOISE, detail: LEAF_DETAIL })
       : cityLit(m, maps, 'prop', { vertex: LOD_VERTEX, detail: LAMPLIGHT });
@@ -308,6 +303,7 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
     to: number,
     colour: ((s: Spot) => number) | undefined,
     stretch: number,
+    note?: (s: Spot, mesh: THREE.InstancedMesh, i: number) => void,
   ) => {
     const byChunk = new Map<string, Spot[]>();
     for (const s of spots) {
@@ -331,6 +327,7 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
         scale.set(s.scale, s.scale * (1 + stretch * (s.hue - 0.5)), s.scale);
         mesh.setMatrixAt(i, m.compose(at.set(s.x, s.y, s.z), q, scale));
         if (colour) mesh.setColorAt(i, tint.setHex(colour(s)));
+        note?.(s, mesh, i);
         x += s.x / list.length;
         z += s.z / list.length;
       });
@@ -340,7 +337,7 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
       mesh.computeBoundingSphere();
       group.add(mesh);
       // Range is measured from the chunk's middle, so allow for its size.
-      const reach = 24 + 0.5 * Math.hypot(size.columns * GRID.pitchX, size.rows * GRID.pitchZ);
+      const reach = 8 + Math.sqrt(Math.max(...list.map((s) => (s.x - x) ** 2 + (s.z - z) ** 2)));
       drawn.push({ mesh, x, z, from: from - reach, to: to + reach });
     }
   };
@@ -351,11 +348,11 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
     geometry: THREE.BufferGeometry,
     kind: Finish,
     range: number,
-    opts: { colour?: (s: Spot) => number; stretch?: number; simple?: THREE.BufferGeometry; farRange?: number } = {},
+    opts: { colour?: (s: Spot) => number; stretch?: number; simple?: THREE.BufferGeometry; farRange?: number; drawn?: (s: Spot, mesh: THREE.InstancedMesh, i: number) => void } = {},
   ) => {
     const { colour, stretch = 0, simple, farRange = 0 } = opts;
-    instances(spots, geometry, finish(kind, 0, range), range > 500 ? CHUNK : FINE, 0, range, colour, stretch);
-    if (simple) instances(spots, simple, finish(kind === 'leaves' ? 'matte' : kind, range, farRange), CHUNK, range, farRange, colour, stretch);
+    instances(spots, geometry, finish(kind, 0, range), range > 500 ? CHUNK : FINE, 0, range, colour, stretch, opts.drawn);
+    if (simple) instances(spots, simple, finish(kind === 'leaves' ? 'matte' : kind, range, farRange), CHUNK, range, farRange, colour, stretch, opts.drawn);
   };
 
   const always = 9999;
@@ -363,29 +360,32 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
   place(plan.masts.filter((s) => s.hue > 0.5), spire(), 'matte', always);
   place(plan.masts.filter((s) => s.hue <= 0.5), mast(), 'matte', always);
   place(plan.trees, tree(), 'leaves', 190, { colour: (s) => LEAVES[Math.floor(s.hue * LEAVES.length)], stretch: 0.4, simple: farTree(), farRange: 1400 });
-  place(plan.lamps, lamp(), 'matte', 300);
-  place(plan.signals, trafficLight(), 'matte', 300);
+  const posts = { lamp: new Map<Spot, [THREE.InstancedMesh, number]>(), signal: new Map<Spot, [THREE.InstancedMesh, number]>() };
+  place(plan.lamps, lamp(), 'matte', 300, { drawn: (s, mesh, i) => posts.lamp.set(s, [mesh, i]) });
+  place(plan.signals, trafficLight(), 'matte', 300, { drawn: (s, mesh, i) => posts.signal.set(s, [mesh, i]) });
   place(plan.escapes, fireEscape(), 'matte', 95, {
     colour: (s) => (s.hue < 0.6 ? 0x23252a : s.hue < 0.85 ? 0x2c3a36 : 0x4a2f28),
     simple: farFireEscape(),
     farRange: 620,
   });
-  const far = { simple: farCar(), farRange: 1000 };
-  const pick = (s: Spot) => CAR_PAINT[Math.floor(s.hue * 997) % CAR_PAINT.length];
-  place(plan.cars.filter(isCab), car(1), 'paint', 150, { ...far, colour: () => 0xf0a818 });
-  place(plan.cars.filter(isVan), car(2), 'paint', 150, { ...far, colour: (s) => (s.hue > 0.94 ? 0xd8d6cf : pick(s)) });
-  place(plan.cars.filter((s) => !isCab(s) && !isVan(s)), car(0), 'paint', 150, { ...far, colour: pick });
+  // Distant parked cars are fixed instances; only vans stand out from the rest there.
+  const parked: [THREE.InstancedMesh, number][] = [];
+  const spotOf = new Map(plan.cars.map((s, i) => [s, i]));
+  const hidden = new Uint8Array(plan.cars.length);
+  for (const van of [false, true]) {
+    instances(
+      plan.cars.filter((s) => (kindOf(s) === 'van') === van), farCar(van ? 'van' : 'saloon'), finish('paint', NEAR_CAR, 1000), CHUNK, NEAR_CAR, 1000, paintOf, 0,
+      (s, mesh, i) => (parked[spotOf.get(s)!] = [mesh, i]),
+    );
+  }
 
-  // Moving cars: one strip per avenue and kind, placed by the vertex shader.
-  const clock = { value: 0 };
-  const strips: { mesh: THREE.InstancedMesh; x: number; reach: number }[] = [];
+  // Moving cars far away: one strip per avenue, shifted by the vertex shader.
+  const strips: { mesh: THREE.InstancedMesh; x: number; reach: number; cars: number[]; drive: THREE.InstancedBufferAttribute }[] = [];
   const driving = <T extends THREE.Material>(m: T): T => {
     const inner = m.onBeforeCompile;
-    m.defines = { ...m.defines, LANE_FADE: LANE_FADE.toFixed(1) };
     m.onBeforeCompile = (shader, gl) => {
       inner.call(m, shader, gl);
-      shader.uniforms.trafficTime = clock;
-      shader.vertexShader = `attribute vec3 lane;\nuniform float trafficTime;\n${shader.vertexShader}`;
+      shader.vertexShader = `attribute vec2 drive;\nattribute vec2 axle;\n${shader.vertexShader}`;
     };
     return m;
   };
@@ -398,60 +398,127 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
   shadow.customProgramCacheKey = () => 'city-traffic-shadow';
   const paintFor = (from: number, to: number) => {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.25 });
-    m.defines = { ...m.defines, LOD_FROM: from.toFixed(1), LOD_TO: to.toFixed(1) };
-    return driving(cityLit(m, maps, 'traffic', { vertex: DRIVE_VERTEX + DRIVE_LOD, detail: LAMPLIGHT }));
+    m.defines = { ...m.defines, LOD_FROM: from.toFixed(1), LOD_TO: to.toFixed(1), ...(from > 0 ? { SHIFTED: '' } : {}) };
+    return driving(paintOnly(cityLit(m, maps, 'traffic', { vertex: DRIVE_VERTEX + DRIVE_LOD, detail: LAMPLIGHT + CAR_GLASS })));
   };
-  const nearPaint = paintFor(0, 150);
-  const farPaint = paintFor(150, 1000);
-  const kinds: [(s: Spot) => boolean, THREE.BufferGeometry, (s: Spot) => number][] = [
-    [isCab, car(1), () => 0xf0a818],
-    [isVan, car(2), (s) => (s.hue > 0.94 ? 0xd8d6cf : pick(s))],
-    [(s) => !isCab(s) && !isVan(s), car(0), pick],
-  ];
-  const far0 = farCar();
-  for (const [is, model, colour] of kinds) {
-    const byAvenue = new Map<number, number[]>();
-    traffic.spots.forEach((s, i) => {
-      if (!is(s)) return;
-      const avenue = Math.round(s.x / GRID.pitchX);
-      const list = byAvenue.get(avenue);
-      if (list) list.push(i);
-      else byAvenue.set(avenue, [i]);
+  const nearPaint = paintFor(0, NEAR_CAR);
+  const farPaint = paintFor(NEAR_CAR, 1000);
+  const byStrip = new Map<string, number[]>();
+  traffic.spots.forEach((s, i) => {
+    const avenue = Math.round(s.x / GRID.pitchX);
+    const key = `${kindOf(s) === 'van' ? 'van' : 'saloon'} ${avenue}`;
+    const list = byStrip.get(key);
+    if (list) list.push(i);
+    else byStrip.set(key, [i]);
+  });
+  const farModels = { van: farCar('van'), saloon: farCar('saloon') };
+  for (const [key, list] of byStrip) {
+    const [kind, avenue] = key.split(' ') as ['van' | 'saloon', string];
+    const model = farModels[kind];
+    const g = new THREE.BufferGeometry();
+    g.setIndex(model.index);
+    for (const [name, a] of Object.entries(model.attributes)) g.setAttribute(name, a);
+    const drive = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 2), 2).setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('drive', drive);
+    const mesh = new THREE.InstancedMesh(g, farPaint, list.length);
+    const m = new THREE.Matrix4();
+    const tint = new THREE.Color();
+    list.forEach((i, k) => {
+      const s = traffic.spots[i];
+      mesh.setMatrixAt(k, m.makeRotationY(s.turn).setPosition(s.x, s.y, s.z));
+      mesh.setColorAt(k, tint.setHex(paintOf(s)));
     });
-    for (const [avenue, list] of byAvenue) {
-      for (const near of [true, false]) {
-        const g = (near ? model : far0).clone();
-        const lane = new Float32Array(list.length * 3);
-        list.forEach((i, k) => lane.set(traffic.lanes.subarray(i * 3, i * 3 + 3), k * 3));
-        g.setAttribute('lane', new THREE.InstancedBufferAttribute(lane, 3));
-        const mesh = new THREE.InstancedMesh(g, near ? nearPaint : farPaint, list.length);
-        const m = new THREE.Matrix4();
-        const tint = new THREE.Color();
-        list.forEach((i, k) => {
-          const s = traffic.spots[i];
-          mesh.setMatrixAt(k, m.makeRotationY(s.turn).setPosition(s.x, s.y, s.z));
-          mesh.setColorAt(k, tint.setHex(colour(s)));
-        });
-        mesh.frustumCulled = false;
-        mesh.receiveShadow = true;
-        mesh.castShadow = near;
-        mesh.customDepthMaterial = shadow;
-        group.add(mesh);
-        strips.push({ mesh, x: avenue * GRID.pitchX, reach: near ? 165 : 1000 });
-      }
-    }
+    mesh.frustumCulled = false;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    strips.push({ mesh, x: Number(avenue) * GRID.pitchX, reach: 1000, cars: list, drive });
   }
+
+  // Cars close by, moving or parked, share one pool for each kind, filled anew every frame.
+  const pools = new Map(
+    KINDS.map((kind) => {
+      const g = streetCar(kind);
+      const drive = new THREE.InstancedBufferAttribute(new Float32Array(POOL * 2), 2).setUsage(THREE.DynamicDrawUsage);
+      g.setAttribute('drive', drive);
+      const mesh = new THREE.InstancedMesh(g, nearPaint, POOL);
+      mesh.setColorAt(0, new THREE.Color(1, 1, 1));
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+      mesh.frustumCulled = false;
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.customDepthMaterial = shadow;
+      group.add(mesh);
+      return [kind, { mesh, drive }] as const;
+    }),
+  );
+  const near = NEAR_CAR + 3;
+  const at = new THREE.Matrix4();
+  const tint = new THREE.Color();
+  const pool = (s: Spot, z: number, moved: number, size: number) => {
+    const { mesh, drive } = pools.get(kindOf(s))!;
+    const k = mesh.count;
+    if (k >= POOL) return;
+    mesh.setMatrixAt(k, at.makeRotationY(s.turn).setPosition(s.x, s.y, z));
+    mesh.setColorAt(k, tint.setHex(paintOf(s)));
+    // The shift is already in the matrix; the shader still turns the wheels by it.
+    drive.setXY(k, moved, size);
+    mesh.count++;
+  };
+  const fillPools = (eye: THREE.Vector3) => {
+    for (const p of pools.values()) p.mesh.count = 0;
+    if (eye.y < near) {
+      const flat = near * near - eye.y * eye.y;
+      traffic.spots.forEach((s, i) => {
+        const dx = s.x - eye.x;
+        if (dx > near || dx < -near || traffic.drive[i * 2 + 1] === 0) return;
+        const z = traffic.z(i);
+        if (dx * dx + (z - eye.z) ** 2 < flat) pool(s, z, traffic.drive[i * 2], traffic.drive[i * 2 + 1]);
+      });
+      plan.cars.forEach((s, i) => {
+        const dx = s.x - eye.x;
+        if (dx > near || dx < -near || hidden[i]) return;
+        if (dx * dx + (s.z - eye.z) ** 2 < flat) pool(s, s.z, 0, 1);
+      });
+    }
+    for (const { mesh, drive } of pools.values()) {
+      mesh.visible = mesh.count > 0;
+      mesh.instanceMatrix.needsUpdate = mesh.instanceColor!.needsUpdate = drive.needsUpdate = mesh.visible;
+    }
+  };
 
   return {
     group,
     update(eye) {
-      clock.value = traffic.time;
-      for (const s of strips) s.mesh.visible = Math.hypot(s.x - eye.x, eye.y) < s.reach;
+      fillPools(eye);
+      for (const s of strips) {
+        s.mesh.visible = Math.hypot(s.x - eye.x, eye.y) < s.reach;
+        if (!s.mesh.visible) continue;
+        s.cars.forEach((i, k) => s.drive.setXY(k, traffic.drive[i * 2], traffic.drive[i * 2 + 1]));
+        s.drive.needsUpdate = true;
+      }
       for (const d of drawn) {
         const flat = Math.hypot(d.x - eye.x, d.z - eye.z);
         // Height counts too: from a rooftop, the street below may be "far".
         d.mesh.visible = Math.hypot(flat, eye.y) > d.from && flat < d.to;
       }
+    },
+    lean(kind, i, dx, dz, angle) {
+      if (kind === 'tree') return;
+      const s = (kind === 'lamp' ? plan.lamps : plan.signals)[i];
+      const [mesh, k] = posts[kind].get(s)!;
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(dz, 0, -dx), angle).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), s.turn));
+      mesh.setMatrixAt(k, new THREE.Matrix4().compose(new THREE.Vector3(s.x, s.y, s.z), q, new THREE.Vector3(s.scale, s.scale, s.scale)));
+      mesh.instanceMatrix.needsUpdate = true;
+    },
+    showParked(i, on) {
+      const s = plan.cars[i];
+      const m = new THREE.Matrix4();
+      if (on) m.makeRotationY(s.turn).setPosition(s.x, s.y, s.z);
+      else m.makeScale(0, 0, 0).setPosition(s.x, -50, s.z);
+      hidden[i] = on ? 0 : 1;
+      const [mesh, k] = parked[i];
+      mesh.setMatrixAt(k, m);
+      mesh.instanceMatrix.needsUpdate = true;
     },
   };
 }

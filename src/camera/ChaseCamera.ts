@@ -70,11 +70,21 @@ export class ChaseCamera {
     const speed = p.speed;
     const flat = Math.hypot(p.vel.x, p.vel.z);
     const airborne = p.state === 'SWING' || p.state === 'AIR' || p.state === 'ZIP';
+    const driving = p.state === 'DRIVE';
 
     // Hands off the mouse, the view drifts round to the direction of travel, or
     // to the line of the street if that is close. Swings steer towards the view,
     // so this alone keeps you in the canyon, even playing from the keyboard only.
-    if (this.idle > 0.8 && flat > 8 && p.state !== 'WALL') {
+    if (driving) {
+      // Behind the car as soon as the mouse rests, and looking back when reversing.
+      const along = p.vel.x * p.heading.x + p.vel.z * p.heading.z;
+      if (this.idle > 0.7 && flat > 1.5) {
+        const goal = Math.atan2(p.heading.x, p.heading.z) + (along < -2 ? Math.PI : 0);
+        const ease = smoothstep(this.idle, 0.7, 1.5);
+        this.yaw += angleDelta(this.yaw, goal) * damp(3.4 * ease * smoothstep(flat, 1, 7), dt);
+        this.pitch += (-0.13 - this.pitch) * damp(1.6 * ease, dt);
+      }
+    } else if (this.idle > 0.8 && flat > 8 && p.state !== 'WALL') {
       const ease = smoothstep(this.idle, 0.8, 2) * (airborne ? 1.5 : 0.9);
       let goal = Math.atan2(p.heading.x, p.heading.z);
       const street = Math.round(goal / (Math.PI / 2)) * (Math.PI / 2);
@@ -87,11 +97,11 @@ export class ChaseCamera {
 
     // The pivot trails the player a little, so speed is something you can see.
     chest.copy(at);
-    chest.y += BODY.chest;
+    chest.y += driving ? 0.95 : BODY.chest;
     pivot.x = lerp(pivot.x, chest.x, damp(15, dt));
     pivot.z = lerp(pivot.z, chest.z, damp(15, dt));
     // Arriving on a roof from below, catch up fast, or the parapet hides the player.
-    const grounded = p.state === 'GROUND';
+    const grounded = p.state === 'GROUND' || driving;
     pivot.y = lerp(pivot.y, chest.y, damp(!grounded ? 19 : chest.y > pivot.y ? 30 : 12, dt));
     this.ray.subVectors(pivot, chest);
     const lag = this.ray.length();
@@ -107,12 +117,12 @@ export class ChaseCamera {
     dir.y = Math.sin(pitch);
 
     // Pull back as speed builds.
-    const boom = 4.2 + 2.3 * smoothstep(speed, 6, 55) + (p.state === 'SWING' ? 0.4 : 0);
+    const boom = driving ? 6.6 + 1.6 * smoothstep(speed, 8, 45) : p.indoors ? 3.1 : 4.2 + 2.3 * smoothstep(speed, 6, 55) + (p.state === 'SWING' ? 0.4 : 0);
     this.boom = lerp(this.boom, boom, damp(3, dt));
     want.copy(pivot).addScaledVector(dir, -this.boom);
     // Sit a little high, so the player is below the middle and the way ahead is clear.
-    want.y += 0.55 + this.boom * 0.045;
-    if (grounded && pitch < 0.05) want.y = Math.max(want.y, chest.y + 1);
+    want.y += p.indoors ? 0.42 : 0.55 + this.boom * 0.045;
+    if (grounded && pitch < 0.05) want.y = Math.max(want.y, chest.y + (p.indoors ? 0.6 : 1));
 
     // Push in when something is in the way: at once going in, gently coming out.
     this.ray.subVectors(want, chest);

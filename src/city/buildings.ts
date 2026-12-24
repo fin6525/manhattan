@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Building, CityPlan, GRID, NORTH, Rect, WEST, cornice } from './layout';
+import { Building, CityPlan, GRID, NORTH, Rect, Tier, WEST, cornice } from './layout';
 import { BuildingMaterial } from './materials';
 import { BAY, BAYS, FacadeKind, SHOP } from './textures';
 
@@ -147,6 +147,16 @@ export function buildBuildings(plan: CityPlan, materials: Record<BuildingMateria
   return group;
 }
 
+/** A south wall with a gap at its foot, texture running on unbroken. */
+function around(q: QuadBuilder, t: Tier, gap: NonNullable<Building['gap']>, uv: [number, number, number, number], c: Colour): void {
+  const u = (x: number) => uv[0] + ((x - t.x0) / (t.x1 - t.x0)) * (uv[2] - uv[0]);
+  const v = (y: number) => uv[1] + ((y - t.y0) / (t.y1 - t.y0)) * (uv[3] - uv[1]);
+  const piece = (x0: number, x1: number, y0: number, y1: number) => q.side(2, { ...t, x0, x1 }, y0, y1, [u(x0), v(y0), u(x1), v(y1)], c);
+  piece(t.x0, gap.x0, t.y0, gap.y1);
+  piece(gap.x1, t.x1, t.y0, gap.y1);
+  piece(t.x0, t.x1, gap.y1, t.y1);
+}
+
 function addBuilding(b: Building, into: (m: BuildingMaterial) => QuadBuilder): void {
   const [r, g, bl] = b.tint;
   const masonry = b.style === 'brick' || b.style === 'limestone' || b.style === 'deco';
@@ -169,7 +179,9 @@ function addBuilding(b: Building, into: (m: BuildingMaterial) => QuadBuilder): v
       const rows = Math.max(1, Math.round((t.y1 - bottom) / bay.h));
       const u = (b.seed % 61) + side * 17;
       const v = (b.seed % 37) + i * 23;
-      into(kind).side(side, t, bottom, t.y1, [u / BAYS, v / BAYS, (u + cols) / BAYS, (v + rows) / BAYS], i === 0 ? sooty : tint, tint);
+      const uv: [number, number, number, number] = [u / BAYS, v / BAYS, (u + cols) / BAYS, (v + rows) / BAYS];
+      if (b.gap?.tier === i && side === 2) around(into(kind), t, b.gap, uv, tint);
+      else into(kind).side(side, t, bottom, t.y1, uv, i === 0 ? sooty : tint, tint);
       if (shops) {
         const s = (b.seed + side * 3) % 8;
         if (blank) into('blank').side(side, t, 0, bottom, [0, 0, cols / BAYS, 0.4], sooty);

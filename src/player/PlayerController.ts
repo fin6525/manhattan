@@ -1,11 +1,11 @@
-import { Vector3 } from 'three';
+import { Quaternion, Vector3 } from 'three';
 import { BODY, MOVE, SWING, tuning } from '../config';
 import { Anchor, AnchorFinder } from '../physics/anchors';
 import { ColliderWorld, NOT_BUILDINGS, SMALL, makeRayHit } from '../physics/colliders';
 import { UP, angleDelta, approach, clamp, damp, lerp, rightOf, rotateY, smoothstep, yawForward } from '../physics/math';
 import { Rope } from '../physics/rope';
 
-export type MoveState = 'AIR' | 'SWING' | 'ZIP' | 'WALL' | 'GROUND';
+export type MoveState = 'AIR' | 'SWING' | 'ZIP' | 'WALL' | 'GROUND' | 'DRIVE';
 
 export interface PlayerInput {
   /** -1 = A, 1 = D. */
@@ -82,6 +82,13 @@ export class PlayerController {
   touchdown = 9;
   /** On a web, but with feet on something. */
   footing = false;
+  /** In the apartment: no webs, no wall runs, and a ceiling. */
+  indoors = false;
+  /** At the wheel: which way the car is turned, and its steering, -1 to 1. */
+  readonly seat = { turn: new Quaternion(), steer: 0 };
+  /** Where a web is pulling a car from, and with which hand. */
+  pulling: Vector3 | null = null;
+  pullHand = 1;
 
   readonly events: PlayerEvent[] = [];
   readonly finder: AnchorFinder;
@@ -102,6 +109,8 @@ export class PlayerController {
   private stalled = 0;
   /** The moving car underfoot, or -1. */
   private riding = -1;
+  /** The loose car underfoot, or -1. */
+  private ridingBody = -1;
   /** Still on the first pass of this swing, before it has come to a stop and turned back. */
   private firstArc = true;
   private readonly pop = new Vector3();
@@ -140,6 +149,7 @@ export class PlayerController {
     this.pace = 0;
     this.pos.set(x, this.world.groundAt(x, z, y + 2) + BODY.feet, z);
     this.prev.copy(this.pos);
+    this.indoors = this.world.isIndoors(x, this.pos.y, z);
     this.vel.set(0, 0, 0);
     yawForward(yaw, this.heading);
     this.rope.release();
@@ -194,6 +204,11 @@ export class PlayerController {
     this.steps++;
     this.stateTime += dt;
     this.prev.copy(this.pos);
+    if (this.state === 'DRIVE') {
+      this.targetKind = 'none';
+      return;
+    }
+    this.indoors = this.world.isIndoors(this.pos.x, this.pos.y, this.pos.z);
     this.readInput(input);
 
     if (this.vaulting > 0) this.vault(dt, input);
@@ -214,6 +229,47 @@ export class PlayerController {
     if (broken || this.pos.y < this.world.waterLevel + 0.6 + BODY.feet) {
       this.respawn(this.spawn.x, this.spawn.y, this.spawn.z, this.spawnYaw);
     }
+  }
+
+  /** Gets into a car. From now on `ride` says where the player is. */
+  sit(): void {
+    this.rope.release();
+    this.vaulting = 0;
+    this.footing = this.diving = this.indoors = false;
+    this.recovery = 0;
+    this.pace = 0;
+    this.touchdown = 9;
+    this.setState('DRIVE');
+  }
+
+  /** Where the seat is now, and how it moves. `hips` is a world position. */
+  ride(hips: Vector3, vel: Vector3, turn: Quaternion, steer: number): void {
+    this.prev.copy(this.pos);
+    this.pos.copy(hips);
+    this.vel.copy(vel);
+    this.seat.turn.copy(turn);
+    this.seat.steer = steer;
+    this.heading.set(0, 0, 1).applyQuaternion(turn).setY(0);
+    if (this.heading.lengthSq() < 1e-3) this.heading.set(0, 0, 1);
+    this.heading.normalize();
+    this.onStreet = this.pos.y < 2.5;
+  }
+
+  /** Steps out onto the surface at `feet`, still moving as fast as the car was. */
+  stand(feet: Vector3, vel: Vector3): void {
+    this.pos.copy(feet);
+    this.pos.y += BODY.feet;
+    this.prev.copy(this.pos);
+    this.vel.copy(vel).multiplyScalar(0.8);
+    const fast = this.vel.length() > 5;
+    if (fast) {
+      this.pos.y += 0.5;
+      this.vel.y = Math.max(this.vel.y, 3);
+    }
+    this.airTime = 0;
+    this.autoWebAt = Infinity;
+    this.zipsLeft = MOVE.zipCharges;
+    this.setState(fast ? 'AIR' : 'GROUND');
   }
 
   private setState(state: MoveState): void {
@@ -243,6 +299,7 @@ export class PlayerController {
   // -------------------------------------------------------------------------
 
   private findAnchor(input: PlayerInput): boolean {
+    if (this.indoors) return false;
     return this.finder.find(
       {
         origin: this.chest,
@@ -529,6 +586,7 @@ export class PlayerController {
 
   /** Looks for a roof edge near the middle of the view. */
   private findLedge(): boolean {
+    if (this.indoors) return false;
     const range = tuning.ropeMaxLength;
     const { chest, view, tmp, tmp2, world, ledgeBox: box } = this;
     // Keep the three best, then take the first that is in plain sight.
@@ -727,11 +785,19 @@ export class PlayerController {
     const feet = pos.y - BODY.feet;
     const prevFeet = this.prev.y - BODY.feet;
 
+    // The apartment's ceiling.
+    const ceiling = this.world.ceilingAt(pos.x, pos.z, pos.y);
+    if (pos.y + BODY.head > ceiling) {
+      pos.y = ceiling - BODY.head;
+      vel.y = Math.min(vel.y, 0);
+    }
+
     // Floors first: whatever was under the feet a moment ago.
     const held = this.state === 'SWING' && input.web;
-    const reach = this.footing ? MOVE.stepUp : 0.35;
+    const reach = this.footing ? MOVE.stepUp : this.indoors ? 0.05 : 0.35;
     const ground = this.world.groundAt(pos.x, pos.z, prevFeet + reach, 0.2, 1);
     this.riding = this.world.floorMover;
+    this.ridingBody = this.world.floorBody;
     const wasFooting = this.footing;
     this.footing = false;
     if (feet <= ground) {
@@ -752,20 +818,20 @@ export class PlayerController {
     const low = pos.y - BODY.feet + (this.footing ? MOVE.stepUp : 0.35);
     const touched = this.world.pushOutOfWalls(pos, BODY.radius, low, pos.y + BODY.head, this.normal, this.top);
     if (!touched) return false;
-    if (this.world.wallMover >= 0 && this.bumped()) return !held;
+    if ((this.world.wallMover >= 0 || this.world.wallBody >= 0) && this.bumped()) return !held;
     const into = -vel.dot(this.normal);
     if (into <= 0) return false;
 
     // Close enough to the top: go over instead of into.
     const rise = this.top.y - (pos.y - BODY.feet);
-    if (rise > 0 && rise < MOVE.ledgeReach && vel.y > -14 && into > 2 && this.startVault(held)) return true;
+    if (rise > 0 && rise < MOVE.ledgeReach && vel.y > -14 && into > 2 && !this.indoors && this.startVault(held)) return true;
 
     const speed = vel.length();
     const headOn = into / Math.max(speed, 1e-3);
     vel.addScaledVector(this.normal, into);
     // Still on a web: feet to the wall, and most of the bump turns into a run up it.
     if (held && headOn >= 0.7 && speed > 4) vel.y = Math.max(vel.y, 0) + into * 0.55;
-    if (held || speed < 4 || this.time < this.wallReadyAt || !this.faceWall()) {
+    if (held || this.indoors || speed < 4 || this.time < this.wallReadyAt || !this.faceWall()) {
       // Slide along, keep most of the speed, and drift off the wall.
       const left = vel.length();
       if (left > 0.5) vel.multiplyScalar(1 + (0.7 * (speed - left)) / left);
@@ -838,9 +904,20 @@ export class PlayerController {
   /** Hit by a moving car: up and over the bonnet. False if you ran into it instead. */
   private bumped(): boolean {
     const { vel, world } = this;
+    if (world.wallBody >= 0) {
+      const car = world.bodies!.carry(world.wallBody, this.pos, this.tmp);
+      const closing = car.dot(this.normal);
+      if (closing < 3) return false;
+      vel.set(vel.x * 0.4 + car.x * 0.8, Math.max(vel.y, 5 + closing * 0.22), vel.z * 0.4 + car.z * 0.8).addScaledVector(this.normal, 2);
+      return this.thrown();
+    }
     const speed = world.movers!.speeds[world.wallMover];
     if (this.normal.z * speed < 3) return false;
     vel.set(vel.x * 0.5, Math.max(vel.y, 8.5), speed * 0.8);
+    return this.thrown();
+  }
+
+  private thrown(): boolean {
     this.events.push({ type: 'bump' });
     if (this.state === 'SWING') return true;
     this.setState('AIR');
@@ -881,14 +958,16 @@ export class PlayerController {
   private jump(input: PlayerInput): void {
     const { vel } = this;
     const flat = Math.hypot(vel.x, vel.z);
-    vel.y = MOVE.jumpSpeed + 0.1 * flat;
-    vel.addScaledVector(this.wish, 3);
-    if (input.moveY > 0) vel.addScaledVector(this.forward, 2);
+    vel.y = this.indoors ? MOVE.homeJump : MOVE.jumpSpeed + 0.1 * flat;
+    if (!this.indoors) {
+      vel.addScaledVector(this.wish, 3);
+      if (input.moveY > 0) vel.addScaledVector(this.forward, 2);
+    }
     this.airTime = 0;
     this.recovery = 0;
     this.graceUntil = 0;
     // Keep holding Space and the first web follows by itself.
-    this.autoWebAt = this.time + 0.2;
+    this.autoWebAt = this.indoors ? Infinity : this.time + 0.2;
     this.setState('AIR');
     this.events.push({ type: 'jump' });
   }
@@ -898,7 +977,7 @@ export class PlayerController {
     const { vel, wish } = this;
     const flat = Math.hypot(vel.x, vel.z);
     if (wish.lengthSq() > 0.01) {
-      const top = sprint ? MOVE.sprintSpeed : MOVE.runSpeed;
+      const top = this.indoors ? (sprint ? MOVE.homeSprint : MOVE.homeSpeed) : sprint ? MOVE.sprintSpeed : MOVE.runSpeed;
       const gain = ((MOVE.runSpeed - MOVE.walkSpeed) / MOVE.runUp) * (sprint ? 1.7 : 1);
       // Follow the real speed closely, so that a stumble or a wall starts it over.
       this.pace = Math.min(top, clamp(this.pace, flat, Math.max(MOVE.walkSpeed, flat + 1)) + gain * dt);
@@ -926,10 +1005,11 @@ export class PlayerController {
 
   private ground(dt: number, input: PlayerInput): void {
     const { pos, vel, world } = this;
+    const stepUp = this.indoors ? MOVE.homeStep : MOVE.stepUp;
     this.recovery = Math.max(0, this.recovery - dt);
     this.updateHeading();
 
-    const carried = tuning.autoChain && input.web && this.recovery <= 0 && this.stateTime > 0.3;
+    const carried = tuning.autoChain && input.web && !this.indoors && this.recovery <= 0 && this.stateTime > 0.3;
     if (input.webPressed || carried) {
       this.jump(input);
       return;
@@ -946,16 +1026,21 @@ export class PlayerController {
     pos.addScaledVector(vel, dt);
     // Riding on the roof of a car.
     if (this.riding >= 0) pos.z += world.movers!.speeds[this.riding] * dt;
+    if (this.ridingBody >= 0) {
+      world.bodies!.carry(this.ridingBody, pos, this.tmp);
+      pos.x += this.tmp.x * dt;
+      pos.z += this.tmp.z * dt;
+    }
 
     const feet = pos.y - BODY.feet;
-    if (world.pushOutOfWalls(pos, BODY.radius, feet + MOVE.stepUp, pos.y + BODY.head, this.normal, this.top)) {
-      if (world.wallMover >= 0 && this.bumped()) return;
+    if (world.pushOutOfWalls(pos, BODY.radius, feet + stepUp, pos.y + BODY.head, this.normal, this.top)) {
+      if ((world.wallMover >= 0 || world.wallBody >= 0) && this.bumped()) return;
       const into = -vel.dot(this.normal);
       if (into > 0) {
         const rise = this.top.y - feet;
-        if (into > 4 && rise < MOVE.ledgeReach && this.startVault()) return;
+        if (into > 4 && rise < MOVE.ledgeReach && !this.indoors && this.startVault()) return;
         // Run at a wall and you run up it.
-        if (into > 5 && this.faceWall()) {
+        if (into > 5 && !this.indoors && this.faceWall()) {
           vel.y = 9;
           this.startWallRun(vel.length(), 1);
           return;
@@ -964,8 +1049,9 @@ export class PlayerController {
       }
     }
 
-    const ground = world.groundAt(pos.x, pos.z, feet + MOVE.stepUp);
+    const ground = world.groundAt(pos.x, pos.z, feet + stepUp);
     this.riding = world.floorMover;
+    this.ridingBody = world.floorBody;
     this.onStreet = ground < 0.5;
     if (feet - ground > 0.7) {
       // Ran off an edge.

@@ -15,9 +15,27 @@ export interface Listener {
   vz: number;
   /** Swinging, falling or zipping, as opposed to standing or running. */
   airborne: boolean;
+  /** 0 out in the open, 1 deep inside the apartment. */
+  indoors: number;
+  /** The car you drive, if any. */
+  car: Engine | null;
+  /** Fastest tyre slide of any car nearby, in m/s, and how far away it is. */
+  squeal: { slide: number; near: number };
 }
 
-export type Cue = 'web' | 'release' | 'zip' | 'land' | 'bump';
+export interface Engine {
+  /** Along the nose, in m/s. */
+  speed: number;
+  gas: number;
+  /** 0 = van, 1 = coupe: how high it revs. */
+  sporty: number;
+  horn: boolean;
+}
+
+/** Top speed of each gear, in m/s. */
+const GEARS = [9, 16, 25, 36, 52, 70];
+
+export type Cue = 'web' | 'release' | 'zip' | 'land' | 'bump' | 'door' | 'start' | 'lift';
 
 const VOICES = 5;
 /** Seconds between updates. */
@@ -43,7 +61,8 @@ interface CarVoice {
  *   traffic   a far-off rumble everywhere, louder near the street, and the
  *             nearest moving cars one by one, with Doppler shift
  *   details   horns, sirens, brakes, birds, rooftop fans, steam
- *   cues      the web, zips and landings
+ *   car       the engine of the one you drive, its gears, tyres and horn
+ *   cues      the web, zips, landings and crashes
  */
 export class CityAudio {
   /** Loudness set by the player, 0 to 1. */
@@ -63,6 +82,15 @@ export class CityAudio {
   private readonly fan: GainNode;
   private readonly steam: GainNode;
   private readonly cars: CarVoice[] = [];
+  /** Shuts the city out when you are indoors. */
+  private readonly walls: BiquadFilterNode;
+  private readonly room: GainNode;
+  private readonly motor: { level: GainNode; saw: OscillatorNode; low: OscillatorNode; pulse: OscillatorNode; tone: BiquadFilterNode; intake: GainNode };
+  private readonly squeal: { level: GainNode; whine: OscillatorNode };
+  private readonly hooter: GainNode;
+  private revs = 0;
+  private gear = 0;
+  private at: Listener | null = null;
 
   private playing = false;
   private lastTick = -1;
@@ -96,14 +124,20 @@ export class CityAudio {
     deep.connect(limiter);
     this.master = this.gain(0, deep);
     limiter.connect(ctx.destination);
-    this.dry = this.gain(1, this.master);
+    this.room = this.gain(1, this.master);
+    this.walls = ctx.createBiquadFilter();
+    this.walls.type = 'lowpass';
+    this.walls.frequency.value = 19000;
+    this.walls.Q.value = 0.3;
+    this.walls.connect(this.gain(1, this.master));
+    this.dry = this.gain(1, this.walls);
 
     this.noise = this.makeNoise(5);
 
     // One echo shared by everything far away: a street between stone walls.
     const room = ctx.createConvolver();
     room.buffer = this.makeEcho(1.9);
-    room.connect(this.gain(0.55, this.master));
+    room.connect(this.gain(0.55, this.walls));
     this.echo = this.gain(1, room);
 
     this.rush = this.band('bandpass', 400, 0.55, this.noise, 1);
@@ -124,14 +158,36 @@ export class CityAudio {
     this.loop(this.noise, 0.35, this.gain(0.5, grille));
 
     for (let i = 0; i < VOICES; i++) this.cars.push(this.carVoice());
+
+    // Your own engine: a rough saw, its octave below and an uneven beat.
+    const level = this.gain(0, this.room);
+    const tone = this.filter('lowpass', 700, 0.9, level);
+    const beat = this.gain(0.75, tone);
+    const pulse = this.tone('sine', 14, this.gain(0.25, beat.gain));
+    const saw = this.tone('sawtooth', 60, this.gain(0.3, beat));
+    const low = this.tone('triangle', 30, this.gain(0.7, beat));
+    const intake = this.gain(0, tone);
+    this.loop(this.noise, 0.9, intake);
+    this.motor = { level, saw, low, pulse, tone, intake };
+    // Sliding rubber.
+    const cry = this.gain(0, this.room);
+    const band = this.filter('bandpass', 1250, 5, cry);
+    this.loop(this.noise, 1.4, this.gain(2.4, band));
+    const whine = this.tone('triangle', 980, this.gain(0.16, cry));
+    this.squeal = { level: cry, whine };
+    this.hooter = this.gain(0, this.room);
+    const reed = this.filter('lowpass', 1700, 0.7, this.hooter);
+    for (const f of [392, 494]) this.tone('sawtooth', f, this.gain(0.5, reed));
   }
 
   // --- building blocks -----------------------------------------------------
 
-  private gain(value: number, to: AudioNode): GainNode {
+  private gain(value: number, to: AudioNode | AudioParam): GainNode {
     const g = this.ctx.createGain();
     g.gain.value = value;
-    g.connect(to);
+    // One call for each, because the two are separate overloads.
+    if (to instanceof AudioParam) g.connect(to);
+    else g.connect(to);
     return g;
   }
 
@@ -251,6 +307,10 @@ export class CityAudio {
     const now = this.ctx.currentTime;
     const to = (p: AudioParam, v: number, ease = 0.08) => p.setTargetAtTime(v, now, ease);
     this.applyVolume(0.08);
+    this.at = at;
+    to(this.walls.frequency, 19000 * Math.pow(0.03, at.indoors), 0.15);
+    to(this.dry.gain, lerp(1, 0.4, at.indoors), 0.15);
+    this.updateMotor(at, to);
 
     // 0 at the kerb, 1 well above the roofs.
     const up = smoothstep(at.y, 4, 150);
@@ -300,12 +360,115 @@ export class CityAudio {
     }
     if (t > this.nextBird) {
       this.nextBird = t + lerp(3, 10, this.random());
-      if (speed < 16) this.birds(0.045);
+      if (speed < 16 && !at.car) this.birds(0.045);
     }
     if (t > this.nextBrake) {
       this.nextBrake = t + lerp(7, 20, this.random());
       if (at.y < 60) this.brakes(0.035 * (1 - at.y / 70));
     }
+  }
+
+  /** The engine follows the speed through its gears; the pedal opens it up. */
+  private updateMotor(at: Listener, to: (p: AudioParam, v: number, ease?: number) => void): void {
+    const { motor, squeal } = this;
+    const { car } = at;
+    const gone = Math.abs(car?.speed ?? 0);
+    if (car) {
+      // Change up at the top of a gear, down well below it.
+      while (this.gear < GEARS.length - 1 && gone > GEARS[this.gear] * 0.94) this.gear++;
+      while (this.gear > 0 && gone < GEARS[this.gear - 1] * 0.62) this.gear--;
+      const turning = clamp(gone / GEARS[this.gear], 0, 1.05);
+      const want = Math.max(0.16 + 0.2 * Math.abs(car.gas) * (gone < 3 ? 1 : 0), turning);
+      this.revs += (want - this.revs) * 0.28;
+      const f = lerp(26, lerp(74, 104, car.sporty), this.revs);
+      to(motor.saw.frequency, f * 2, 0.04);
+      to(motor.low.frequency, f, 0.04);
+      to(motor.pulse.frequency, f * 0.5, 0.04);
+      const load = Math.max(0.25, Math.abs(car.gas));
+      to(motor.tone.frequency, lerp(260, 1900, this.revs) * lerp(0.55, 1.15, load), 0.06);
+      to(motor.intake.gain, 0.5 * this.revs * load, 0.06);
+      to(motor.level.gain, lerp(0.27, 0.44, this.revs) * lerp(0.65, 1, load), 0.06);
+    } else {
+      this.gear = 0;
+      this.revs = 0;
+      to(motor.level.gain, 0, 0.12);
+    }
+    to(this.hooter.gain, car?.horn ? 0.2 : 0, 0.012);
+    const loud = smoothstep(at.squeal.slide, 2.6, 11) * (1 / (1 + at.squeal.near / 9));
+    to(squeal.level.gain, 0.34 * loud, 0.05);
+    to(squeal.whine.frequency, 860 + 260 * smoothstep(at.squeal.slide, 3, 16) + Math.sin(this.clock * 23) * 30, 0.03);
+  }
+
+  /** Where something is, as loudness and left-right. */
+  private hear(x: number, y: number, z: number, near: number): { level: number; pan: number } {
+    const { at } = this;
+    if (!at) return { level: 0, pan: 0 };
+    const [dx, dy, dz] = [x - at.x, y - at.y, z - at.z];
+    const d = Math.hypot(dx, dy, dz);
+    return { level: 1 / (1 + Math.pow(d / near, 1.5)), pan: clamp(((-Math.cos(at.yaw) * dx + Math.sin(at.yaw) * dz) / Math.max(d, 2)) * 0.8, -0.8, 0.8) };
+  }
+
+  /** Metal, glass and a thump. `force` is the change of speed in m/s. */
+  crash(x: number, y: number, z: number, force: number): void {
+    if (!this.playing || this.muted) return;
+    const { level, pan } = this.hear(x, y, z, 14);
+    const k = clamp(force / 13, 0.1, 1.35) * level;
+    if (k < 0.01) return;
+    const thump = this.shape(1.1 * k, 0.002, 0.02, 0.2 + 0.25 * k, this.room, 0, pan);
+    const o = this.note('sine', 130, thump.node, thump.start, thump.end);
+    o.frequency.exponentialRampToValueAtTime(48, thump.end);
+    const crunch = this.shape(1.0 * k, 0.002, 0.05, 0.16 + 0.3 * k, this.room, 0, pan);
+    this.burst(this.filter('bandpass', lerp(500, 900, this.random()), 0.6, crunch.node), crunch.start, crunch.end, 0.7);
+    // Panels ring at odd, unrelated notes.
+    for (let i = 0; i < 4; i++) {
+      const ring = this.shape(0.09 * k, 0.001, 0.005, lerp(0.12, 0.5, this.random()), this.room, this.random() * 0.05, pan);
+      this.note('triangle', lerp(260, 1700, this.random()), ring.node, ring.start, ring.end);
+    }
+    if (force > 4.5) {
+      const glass = this.shape(0.4 * k, 0.003, 0.05, 0.45, this.room, 0.03, pan);
+      this.burst(this.filter('highpass', 4200, 0.6, glass.node), glass.start, glass.end, 1.7);
+      for (let i = 0; i < 7; i++) {
+        const chip = this.shape(0.05 * k, 0.001, 0.002, 0.09, this.room, 0.08 + this.random() * 0.5, pan);
+        this.note('sine', lerp(3100, 6400, this.random()), chip.node, chip.start, chip.end);
+      }
+    }
+    const far = this.shape(0.5 * k, 0.004, 0.04, 0.3, this.echo, 0.02, pan);
+    this.burst(this.filter('lowpass', 900, 0.4, far.node), far.start, far.end, 0.6);
+  }
+
+  /** A driver who has had enough of waiting. */
+  hornAt(x: number, y: number, z: number): void {
+    if (!this.playing || this.muted) return;
+    const { level, pan } = this.hear(x, y, z, 16);
+    if (level < 0.03) return;
+    const base = lerp(330, 460, this.random());
+    let delay = 0;
+    for (let i = this.random() < 0.5 ? 1 : 2; i > 0; i--) {
+      const hold = lerp(0.1, 0.55, this.random());
+      const s = this.shape(0.2 * level, 0.012, hold, 0.06, this.dry, delay, pan);
+      const f = this.filter('lowpass', 1900, 0.6, s.node);
+      this.note('sawtooth', base, f, s.start, s.end);
+      this.note('sawtooth', base * 1.26, f, s.start, s.end);
+      delay += hold + 0.13;
+    }
+  }
+
+  /** A parked car's alarm: a few seconds of two-tone beeping. */
+  alarm(x: number, y: number, z: number): void {
+    if (!this.playing || this.muted) return;
+    const { level, pan } = this.hear(x, y, z, 14);
+    if (level < 0.04) return;
+    for (let i = 0; i < 10; i++) {
+      const s = this.shape(0.075 * level, 0.006, 0.13, 0.04, this.dry, 0.25 + i * 0.36, pan);
+      const f = this.filter('lowpass', 2600, 0.6, s.node);
+      this.note('square', i % 2 ? 740 : 930, f, s.start, s.end);
+    }
+  }
+
+  splash(level: number): void {
+    if (!this.playing || this.muted) return;
+    const s = this.shape(0.9 * level, 0.02, 0.12, 0.9, this.room, 0, 0);
+    this.burst(this.filter('lowpass', 1500, 0.5, s.node), s.start, s.end, 0.8);
   }
 
   /** Gives each voice to one of the nearest moving cars. */
@@ -315,6 +478,7 @@ export class CityAudio {
     const near: { car: number; d: number }[] = [];
     if (at.y < range) {
       for (let i = 0; i < traffic.count; i++) {
+        if (traffic.gone[i]) continue;
         const dx = traffic.spots[i].x - at.x;
         if (dx > range || dx < -range) continue;
         const dz = traffic.z(i) - at.z;
@@ -478,6 +642,23 @@ export class CityAudio {
       // The far end sticks.
       const hit = this.shape(0.16, 0.002, 0.005, 0.07, this.echo, 0.11, 0);
       this.burst(this.filter('bandpass', 1700, 1.2, hit.node), hit.start, hit.end);
+    } else if (kind === 'door') {
+      const s = this.shape(0.6, 0.002, 0.01, 0.12, this.room, 0, 0);
+      const o = this.note('sine', 120, s.node, s.start, s.end);
+      o.frequency.exponentialRampToValueAtTime(55, s.end);
+      this.burst(this.filter('bandpass', 850, 0.8, s.node), s.start, s.end, 0.8);
+    } else if (kind === 'start') {
+      // Three turns of the starter, then it catches.
+      for (let i = 0; i < 3; i++) {
+        const s = this.shape(0.2, 0.02, 0.05, 0.05, this.room, 0.12 + i * 0.12, 0);
+        this.note('sawtooth', 92 + i * 8, this.filter('lowpass', 900, 0.8, s.node), s.start, s.end);
+      }
+    } else if (kind === 'lift') {
+      for (const [i, f] of [660, 528].entries()) {
+        const s = this.shape(0.16, 0.004, 0.05, 0.8, this.room, i * 0.26, 0);
+        this.note('sine', f, s.node, s.start, s.end);
+        this.note('sine', f * 2.01, this.gain(0.25, s.node), s.start, s.end);
+      }
     } else if (kind === 'release') {
       const s = this.shape(0.1 + 0.16 * force, 0.03, 0.02, 0.24, this.dry, 0, 0);
       const f = this.filter('bandpass', 500, 0.9, s.node);

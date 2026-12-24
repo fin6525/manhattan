@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Manhattan</title>
-    <meta name="description" content="Swing, climb and dive across an open city in your browser. Everything you see and hear is generated in code." />
+    <meta name="description" content="Swing, climb, dive and drive across an open city in your browser. Everything you see and hear is generated in code." />
     <meta name="theme-color" content="#0c1114" />
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2300694e'/><path d='M6 26V14h6v12M13 26V6h7v20M21 26V11h5v15' fill='white'/></svg>" />
     <link rel="stylesheet" href="/src/style.css" />
@@ -21,10 +21,12 @@
       <p id="muted" class="altitude" hidden>Sound off</p>
     </div>
 
+    <p id="hint" role="status" hidden></p>
+
     <section id="prompt" aria-label="Start">
       <div class="panel" id="menu">
         <h1 class="sign">Manhattan</h1>
-        <p class="lede">Swing, climb and dive across the city. Step off the ledge and hold Space.</p>
+        <p class="lede">Your place is on the 32nd floor. Walk out onto the terrace, step off the edge and hold Space.</p>
         <dl>
           <dt>Space</dt>
           <dd>Hold to swing, let go to launch, tap to zip</dd>
@@ -32,12 +34,16 @@
           <dd>Run, climb and steer</dd>
           <dt>Shift</dt>
           <dd>Sprint, or dive in the air</dd>
+          <dt>E</dt>
+          <dd>Get in and out of any car, use doors</dd>
+          <dt>Q or click</dt>
+          <dd>Web a car and pull it to you</dd>
           <dt>Mouse</dt>
-          <dd>Look around (arrow keys work too)</dd>
+          <dd>Look around (or use the arrow keys)</dd>
           <dt>M</dt>
           <dd>Map: click a spot to go there</dd>
           <dt>R</dt>
-          <dd>Back to the starting ledge</dd>
+          <dd>Go home</dd>
           <dt>N, T, Esc</dt>
           <dd>Sound, tuning, pause</dd>
         </dl>

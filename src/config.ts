@@ -89,6 +89,12 @@ export const MOVE = {
   ledgeZipSpeed: 46,
   /** A press shorter than this is a tap (zip) instead of a hold (swing). */
   tapTime: 0.16,
+
+  // At home: slower, lower, and no running up the walls
+  homeSpeed: 3.2,
+  homeSprint: 5,
+  homeJump: 5.4,
+  homeStep: 0.28,
 };
 
 export const SWING = {

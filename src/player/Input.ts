@@ -1,7 +1,7 @@
 import { PlayerInput } from './PlayerController';
 
 /** Keys the game uses, so the page never scrolls or shifts focus instead. */
-const GAME_KEYS = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'KeyT', 'KeyM', 'KeyN', 'ShiftLeft', 'ShiftRight', 'Tab']);
+const GAME_KEYS = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'KeyT', 'KeyM', 'KeyN', 'KeyE', 'KeyQ', 'KeyH', 'ShiftLeft', 'ShiftRight', 'Tab']);
 
 /** Keyboard and mouse. Codes, not letters, so any keyboard layout works. */
 export class Input {
@@ -12,6 +12,10 @@ export class Input {
   onTune: () => void = () => {};
   onMute: () => void = () => {};
   onMap: () => void = () => {};
+  /** E: get in or out, open what is in front of you. */
+  onUse: () => void = () => {};
+  /** Q or a click: throw a web at a car. */
+  onPull: () => void = () => {};
   /** Esc, when there was no captured mouse for the browser to let go of. */
   onEscape: () => void = () => {};
 
@@ -40,7 +44,10 @@ export class Input {
       this.onLock(this.locked);
     });
     // Dragging also turns the camera, for when the mouse cannot be captured.
-    canvas.addEventListener('mousedown', () => (this.dragging = true));
+    canvas.addEventListener('mousedown', (e) => {
+      this.dragging = true;
+      if (this.locked && e.button === 0) this.onPull();
+    });
     window.addEventListener('mouseup', () => (this.dragging = false));
     window.addEventListener('mousemove', (e) => {
       if (!this.locked && !this.dragging) return;
@@ -91,6 +98,8 @@ export class Input {
     if (pressed && e.code === 'KeyT') this.onTune();
     if (pressed && e.code === 'KeyM') this.onMap();
     if (pressed && e.code === 'KeyN') this.onMute();
+    if (pressed && e.code === 'KeyE') this.onUse();
+    if (pressed && e.code === 'KeyQ') this.onPull();
     if (pressed && e.code === 'Escape' && !this.locked) this.onEscape();
   }
 
@@ -116,6 +125,10 @@ export class Input {
   arrows(): { x: number; y: number } {
     const on = (code: string) => (this.down.has(code) ? 1 : 0);
     return { x: on('ArrowRight') - on('ArrowLeft'), y: on('ArrowDown') - on('ArrowUp') };
+  }
+
+  get horn(): boolean {
+    return this.down.has('KeyH');
   }
 
   /** Fills `out` for one physics step. */

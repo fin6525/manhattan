@@ -305,6 +305,26 @@ export const perch = (p: Pose, time: number, lookYaw: number, lookPitch: number)
 
 export const tuck = (p: Pose): void => void p.copy(baked.tuck);
 
+/** Sitting at the wheel, both hands on the rim. `steer` is -1 to 1, right to left. */
+export function drive(p: Pose, steer: number, time: number, lookYaw: number, lookPitch: number): void {
+  p.hip.set(0, 0, 0);
+  p.set('hips', -14, 0, 0);
+  p.set('spine', 4 + Math.sin(time * 1.6) * 0.5, 0, steer * 3);
+  p.set('chest', 5, steer * 5, 0);
+  p.set('head', 4 + lookPitch * 0.6, lookYaw * 0.55, 0);
+  for (const side of SIDES) {
+    const s = side === 'L' ? 1 : -1;
+    // The hands go round with the rim, 0.17 m from its middle.
+    const a = s * 1.25 + steer * 1.5;
+    const reach = 0.165;
+    elbow.set(s * 0.6, -1, -0.15);
+    placeHand(p, side, Math.sin(a) * reach, 0.32 + Math.cos(a) * reach * 0.91, 0.5 - Math.cos(a) * reach * 0.4, elbow);
+    p.set(`leg${side}`, -70, s * -4, s * 5);
+    p.set(`shin${side}`, 52);
+    p.set(`foot${side}`, 6);
+  }
+}
+
 /** Over a ledge, `t` from 0 to 1. */
 export function vault(p: Pose, t: number): void {
   p.copy(baked.haul).blend(baked.press, smoothstep(t, 0.05, 0.5)).blend(baked.step, smoothstep(t, 0.55, 1));

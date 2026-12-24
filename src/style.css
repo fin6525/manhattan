@@ -119,6 +119,44 @@ body {
   margin-top: 5px;
 }
 
+/* ---- what the keys would do right now ---- */
+
+#hint {
+  position: fixed;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 22px;
+  max-width: calc(100vw - 520px);
+  padding: 9px 16px;
+  font-size: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--glass);
+  border-radius: 6px;
+  pointer-events: none;
+}
+
+body:not(.playing) #hint {
+  display: none;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 24px;
+  padding: 2px 7px;
+  margin-right: 5px;
+  font: inherit;
+  font-weight: 700;
+  text-align: center;
+  color: #0c1114;
+  background: #ffffff;
+  border-radius: 4px;
+}
+
 /* ---- start and pause ---- */
 
 #prompt {

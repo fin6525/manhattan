@@ -2,7 +2,7 @@
 
 **Play it now: <https://fin6525.github.io/manhattan/>** (you need a keyboard, and a mouse or trackpad)
 
-An original open-city game for the browser. Swing between buildings on real rope physics, climb them by hand, dive off them, or just walk around, dressed however you like. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
+An original open-city game for the browser. Wake up in your own apartment on the 32nd floor, walk out onto the terrace and jump. Swing between buildings on real rope physics, climb them by hand, take any car for a drive, crash it, or throw a web at one and pull it up to your roof. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
 
 ## Run it on your own computer
 
@@ -32,17 +32,31 @@ Use your normal browser, not VS Code's built-in preview, because the preview can
 | **W A S D** | Run, climb and steer. You start at a walk and build up to a run. In a swing, W drives forward and S pulls in for height. |
 | **Shift** | Sprint on the ground, dive in the air. A dive curves towards where you look. In a swing, lets out rope for a deeper arc. |
 | **Mouse** | Look and aim. The arrow keys work too, for playing on a trackpad. |
+| **E** | Get in or out of the car next to you, change clothes at the wardrobe, take the lift at your front door or at the street door. The bottom of the screen says what it would do. |
+| **Q** or click | Throw a web at the car in the orange brackets. It comes to you, up the side of a building if need be. Press again to let go. |
 | **M** | Map. Click a spot, or pick a place from the list, to go there. The game waits while it is open. |
-| **R** | Back to the starting ledge |
+| **R** | Go home |
 | **N** | Sound on or off. The volume is in the tuning drawer. |
 | **T** | Tuning drawer. The city keeps running while you drag the sliders; click the city to take control again. |
 | **Esc** | Pause and free the mouse |
+
+**Driving:** W and S for the pedals, A and D to steer, Space for the handbrake, H for the horn, E to get out (at any speed). The camera settles behind the car when you leave the mouse alone.
+
+| | 0 to 60 mph | Top speed | |
+| --- | --- | --- | --- |
+| Coupe | 2.6 s | 120 mph | Most grip |
+| Saloon | 4.1 s | 97 mph | |
+| Cab | 4.5 s | 94 mph | |
+| SUV | 4.7 s | 93 mph | |
+| Van | 6.2 s | 83 mph | Heaviest: wins most arguments |
+
+**Home:** you start in the apartment, and R or **Home** on the map takes you back. Walk in and out through the terrace doors, or use the lift: the street door is under the canopy at the south end of the park. A green house marks it on the maps, and an orange square marks the last car you drove.
 
 **Climbing:** run or swing into a wall. Speed carries you up it, then you climb with hands and feet. W goes where you look, A and D go sideways, S goes down, no keys hangs on. Space jumps off, Shift lets go. At the top you pull yourself over.
 
 **The mini-map** in the corner can be clicked too, whenever the mouse is free: press Esc first, then click where you want to be. Clicking a building puts you on its roof.
 
-**Clothes:** choose **Clothes** on the start or pause menu. Tops, bottoms, shoes, hats, hair, a backpack or scarf, and colours for all of them. Your browser remembers the outfit.
+**Clothes:** choose **Clothes** on the start or pause menu, or press E at the wardrobe at home. Tops, bottoms, shoes, hats, hair, a backpack or scarf, and colours for all of them. Your browser remembers the outfit.
 
 Getting speed: dive, fire a web near the bottom, hold it through the low point, and let go on the way up, about 35 degrees past the lowest point. Letting go there gives the biggest launch.
 
@@ -61,7 +75,7 @@ src/
     anchors.ts           choosing where a web sticks
     math.ts
   player/
-    PlayerController.ts  AIR, SWING, ZIP, WALL and GROUND movement
+    PlayerController.ts  AIR, SWING, ZIP, WALL, GROUND and DRIVE movement
     Avatar.ts            the player's figure: picks the movement and turns the body
     moves.ts             walking, climbing, falling, diving, swinging, as poses
     rig.ts               the skeleton, limbs that reach for a point, momentum
@@ -69,26 +83,38 @@ src/
     outfit.ts            what there is to wear, and remembering it
     Scarf.ts  WebLines.ts  Input.ts
   audio/
-    CityAudio.ts         wind, traffic, horns, sirens, birds, rooftop fans, web sounds
+    CityAudio.ts         wind, traffic, engines, crashes, horns, sirens, birds, web sounds
   camera/
     ChaseCamera.ts       lag, banking, speed-based field of view, push-in
+  cars/
+    kinds.ts             the five kinds of car: outline, weight, power, grip
+    model.ts             car bodies stretched over those outlines
+    Vehicle.ts           one loose car: springs, tyres, walls, posts
+    Fleet.ts             getting in, crashes between cars, pulling cars with webs
+    FleetView.ts         drawing loose cars and denting them
+    poles.ts             lamp posts and traffic lights that topple
+    effects.ts           smoke, sparks, broken glass, tyre marks
   city/
     layout.ts            the plan: blocks, lots, heights, setbacks, street furniture
     buildings.ts         plan to merged geometry, in chunks
     materials.ts         facade shaders: reflections, rooms behind windows
     textures.ts          all textures, painted on canvases
     atmosphere.ts        sky, fog, sun, and the baked city-wide shadows
-    traffic.ts           cars driving down the avenues
+    traffic.ts           cars that follow each other, brake and queue
+    home.ts              the apartment's plan: walls, windows, lamps, furniture
+    furniture.ts         everything in it, piece by piece
+    apartment.ts         its light, glass, doors and terrace
+    kit.ts               the building blocks for furniture
     ground.ts  props.ts  steam.ts  rng.ts  City.ts
   ui/
     MapView.ts           the mini-map, the big map and teleporting
     Wardrobe.ts          the clothes menu
-    Hud.ts  Reticle.ts  TuningPanel.ts  DebugView.ts
+    Hud.ts  Reticle.ts  CarMarker.ts  TuningPanel.ts  DebugView.ts
 .github/workflows/
   deploy.yml             builds and publishes the website
 ```
 
-`physics/` and `PlayerController.ts` know nothing about graphics, so they can be changed or tested on their own.
+`physics/`, `PlayerController.ts`, `Vehicle.ts` and `Fleet.ts` know nothing about graphics, so they can be changed or tested on their own.
 
 ## How the body moves
 
@@ -97,6 +123,17 @@ There are no animation files. `moves.ts` describes each movement as a pose worke
 - **Feet and hands hold on to the world.** A planted foot travels back at exactly the speed the ground does, and a gripping hand stays where it gripped. The legs and arms are then solved to reach those points, so nothing skates. Walking, jogging and sprinting are one gait whose stride, contact time and lean change with speed.
 - **Momentum carries over.** When the movement changes, the gap between the old pose and the new one, and the speed every joint had, are kept and eased away. Hands, feet and head let go last, which is what makes a change look loose instead of switched.
 - **Weight.** The body turns on a spring, the knees take up landings, and in the air the limbs trail behind sudden changes of speed.
+
+## How the cars work
+
+- **Most cars are cheap.** Over six thousand are parked or driving. The parked ones are only a picture and a box; the moving ones follow the car ahead, brake for you and for wrecks, queue, and hoot when they have waited too long.
+- **Until something happens.** When you get into a car, web it or hit it, that car leaves the crowd and becomes a `Vehicle`: a rigid body on four springs, with grip for each tyre. At most 26 are loose at once. Wrecks far away are tidied up and go back to their place in the traffic.
+- **Crashes** are settled corner against body, by weight. A hard knock pushes the metal in around the spot that was hit, breaks lamps and cracks glass. Everything still drives, however bad it looks. Lamp posts and traffic lights topple; trees do not. A car on its roof rolls itself back over.
+- **Webs on cars.** A pulled car goes straight up the front of the building until nothing is in the way, then in over the edge, to a flat place beside you that it fits in. With no such place it hangs on the web until you let go.
+
+## How the apartment is lit
+
+At start-up every corner of every surface looks out in dozens of directions and adds up what it sees: the evening sky through the windows, sunlight on the floor, the lamps. That gives soft shadows for free while you play. The sunbeams through the window bars are worked out live, so your own shadow falls through them.
 
 ## How the rope works
 
@@ -129,6 +166,8 @@ Tick **Show web search and rope** in the drawer to watch it: dots are the offers
 
 - **Feel:** drag sliders until it is right, then copy the numbers into `tuning` at the top of `src/config.ts`. `MOVE` and `SWING` below it hold the finer controls.
 - **Automatic webs:** tick **Webs let go by themselves** in the drawer to have a held web release at the top of each swing and roll into the next.
+- **Your home:** move furniture in `src/city/home.ts` (what you bump into) and `src/city/furniture.ts` (what you see). Lamps are in `home.ts` too, and the light follows them.
+- **Your garage:** weight, power and grip of each car are in `src/cars/kinds.ts`.
 - **More clothes:** add a name to `CHOICES` in `src/player/outfit.ts` and its shape to `src/player/body.ts`. The menu picks it up by itself.
 - **A different city:** change `CITY_SEED` in `src/city/City.ts`. The starting tower and the first few corners stay put; those are placed by hand (`OPENING` in `layout.ts`) so the first swing always works.
 - **Light:** `SUN_SLOPE` (sun height) and the colours in `citySky()` are at the top of `src/city/atmosphere.ts`.

@@ -23,6 +23,8 @@ export class Hud {
   private readonly note = el('note');
   private readonly rush = el('rush');
   private readonly muted = el('muted');
+  private readonly hint = el('hint');
+  private hinted = '';
   private shown = 0;
   private last = '';
 
@@ -56,12 +58,29 @@ export class Hud {
     this.muted.hidden = !muted;
   }
 
+  /** What E and Q would do right now: pairs of a key and a few words. */
+  setHints(hints: readonly (readonly [key: string, words: string])[]): void {
+    const line = hints.map((h) => h.join(' ')).join('|');
+    if (line === this.hinted) return;
+    this.hinted = line;
+    this.hint.replaceChildren(
+      ...hints.map(([key, words]) => {
+        const item = document.createElement('span');
+        const cap = document.createElement('kbd');
+        cap.textContent = key;
+        item.append(cap, ` ${words}`);
+        return item;
+      }),
+    );
+    this.hint.hidden = !hints.length;
+  }
+
   update(dt: number, p: PlayerController): void {
     // Metres per second to miles per hour. Eased, so the digits can be read.
     this.shown += (p.speed * 2.23694 - this.shown) * Math.min(1, dt * 12);
     const speed = String(Math.round(this.shown));
     const altitude = String(Math.max(0, Math.round(p.altitude)));
-    const state = p.state === 'GROUND' ? (p.onStreet ? 'STREET' : 'ROOF') : p.state;
+    const state = p.indoors ? 'HOME' : p.state === 'GROUND' ? (p.onStreet ? 'STREET' : 'ROOF') : p.state === 'DRIVE' ? 'DRIVING' : p.state;
     const line = `${speed} ${altitude} ${state}`;
     if (line !== this.last) {
       this.last = line;

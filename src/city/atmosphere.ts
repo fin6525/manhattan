@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { HOME, LAMPS, PANE, WINDOWS } from './home';
 import { CityPlan, LAND } from './layout';
 
 /**
@@ -26,7 +27,7 @@ export const SUN_DIRECTION = new THREE.Vector3(SUN_STEP_X / SUN_FLAT, SUN_SLOPE,
 
 const vec3 = (v: THREE.Vector3) => `vec3(${v.x.toFixed(5)}, ${v.y.toFixed(5)}, ${v.z.toFixed(5)})`;
 
-const SKY_GLSL = /* glsl */ `
+export const SKY_GLSL = /* glsl */ `
 const vec3 CITY_SUN = ${vec3(SUN_DIRECTION)};
 
 vec3 citySky(vec3 d) {
@@ -57,6 +58,9 @@ float cityFog(vec3 toPoint) {
   return 1.0 - exp(-amount);
 }
 `;
+
+/** For hand-written shaders: put this after `gl_FragColor` is set. */
+export const FOG_USE = 'gl_FragColor.rgb = mix(gl_FragColor.rgb, citySky(normalize(vToPoint)), cityFog(vToPoint));';
 
 /**
  * Swaps Three's distance fog for ours, in every built-in material at once.
@@ -190,7 +194,7 @@ export function bakeShade(plan: CityPlan): ShadeMaps {
   return { sun, canyon, rect: new THREE.Vector4(LAND.x0, LAND.z0, 1 / (w * TEXEL), 1 / (h * TEXEL)) };
 }
 
-const SHADE_GLSL = /* glsl */ `
+export const SHADE_GLSL = /* glsl */ `
 uniform sampler2D citySunMap;
 uniform sampler2D cityCanyonMap;
 uniform vec4 cityRect;
@@ -225,6 +229,75 @@ float cityOpenness(vec3 p) {
 }
 `;
 
+const f = (x: number) => x.toFixed(3);
+
+/** The apartment's light, for things that move about in it. Needs SHADE_GLSL. */
+export const HOME_GLSL = /* glsl */ `
+#define HOME_FLOOR ${f(HOME.floor)}
+#define HOME_Z1 ${f(HOME.z1)}
+const vec4 HOME_GLASS[3] = vec4[3](${WINDOWS.map((o) => `vec4(${f(o.x0)}, ${f(o.y0)}, ${f(o.x1)}, ${f(o.y1)})`).join(', ')});
+const vec3 HOME_LAMP[${LAMPS.length}] = vec3[${LAMPS.length}](${LAMPS.map((l) => `vec3(${f(l.x)}, ${f(HOME.floor + l.y)}, ${f(HOME.z1 - l.d)})`).join(', ')});
+const vec3 HOME_LIGHT[${LAMPS.length}] = vec3[${LAMPS.length}](${LAMPS.map((l) => `vec3(${l.colour.map(f).join(', ')})`).join(', ')});
+
+bool atHome(vec3 p) {
+  return p.x > ${f(HOME.x0)} && p.x < ${f(HOME.x1)} && p.z > ${f(HOME.z0)} && p.z < ${f(HOME.front - 0.05)} && p.y > ${f(HOME.terrace - 0.3)} && p.y < ${f(HOME.ceiling)};
+}
+// How much of a soft-edged bar covers a spot; the sun is not a point.
+float homeBar(float x, float wide, float soft) { return smoothstep(-soft, soft, wide - abs(x)); }
+/** Sunlight through the windows, with the shadows of their bars. */
+float homeSun(vec3 p) {
+  float s = (HOME_Z1 + 0.16 - p.z) / CITY_SUN.z;
+  vec3 q = p + CITY_SUN * s;
+  vec2 g = vec2(q.x, q.y - HOME_FLOOR);
+  float soft = 0.004 + s * 0.0045;
+  float lit = 0.0;
+  for (int i = 0; i < 3; i++) {
+    vec4 w = HOME_GLASS[i];
+    float in0 = smoothstep(-soft, soft, g.x - w.x - 0.06) * smoothstep(-soft, soft, w.z - 0.06 - g.x)
+              * smoothstep(-soft, soft, g.y - w.y - 0.06) * smoothstep(-soft, soft, w.w - 0.06 - g.y);
+    vec2 pane = i == 1 ? vec2(0.625, 0.68) : vec2(${PANE.w.toFixed(4)}, ${PANE.h.toFixed(4)});
+    vec2 c = (g - (i == 1 ? vec2(w.x, 0.04) : w.xy)) / pane;
+    vec2 bar = (c - floor(c + 0.5)) * pane;
+    in0 *= 1.0 - max(homeBar(bar.x, 0.014, soft), homeBar(bar.y, 0.014, soft)) * smoothstep(0.03, 0.012, soft * 0.6);
+    lit += in0;
+  }
+  if (lit < 0.01) return 0.0;
+  // The rest of the city may still be in the way outside.
+  return lit * 0.85 * citySunTap(q.xz + vec2(0.0, 2.5), q.y + 0.6);
+}
+/** Lamps, windows and bounced light on a surface facing n. */
+vec3 homeGlow(vec3 p, vec3 n) {
+  vec3 c = vec3(0.30, 0.235, 0.17) * (0.9 + 0.1 * n.y);
+  vec3 out0 = vec3(clamp(p.x, -6.0, 6.0) - p.x, HOME_FLOOR + 1.9 - p.y, HOME_Z1 + 0.6 - p.z);
+  float d = length(out0);
+  c += vec3(0.82, 0.76, 0.80) * max(0.0, 0.35 + 0.65 * dot(n, out0 / d)) * 5.0 / (4.0 + d * d);
+  for (int i = 0; i < ${LAMPS.length}; i++) {
+    vec3 l = HOME_LAMP[i] - p;
+    float d2 = dot(l, l);
+    c += HOME_LIGHT[i] * max(0.0, dot(n, l) / sqrt(d2)) / (d2 + 0.12);
+  }
+  return c * 1.8;
+}
+/** What a shiny surface indoors reflects. */
+vec3 homeMirror(vec3 p, vec3 d, float rough, vec3 around) {
+  vec3 room = around * 0.13 + vec3(0.03, 0.022, 0.015);
+  if (d.z <= 0.01) return room;
+  vec3 q = p + d * ((HOME_Z1 - p.z) / d.z);
+  vec2 g = vec2(q.x, q.y - HOME_FLOOR);
+  float soft = 0.02 + rough * rough * 0.9 * distance(q, p);
+  float seen = 0.0;
+  for (int i = 0; i < 3; i++) {
+    vec4 w = HOME_GLASS[i];
+    seen += smoothstep(-soft, soft, g.x - w.x) * smoothstep(-soft, soft, w.z - g.x) * smoothstep(-soft, soft, g.y - w.y) * smoothstep(-soft, soft, w.w - g.y);
+  }
+  vec3 outside = d.y > 0.0 ? citySky(normalize(vec3(d.x, max(d.y, 0.05), d.z))) : vec3(0.32, 0.27, 0.24);
+  return mix(room, outside, min(seen, 1.0) * 0.9);
+}
+`;
+
+/** Materials that may be carried into the apartment. */
+const CARRIED = new Set(['cloth', 'home', 'loose-car']);
+
 export interface LitOptions {
   /** GLSL placed right after the base texture is read. */
   surface?: string;
@@ -240,6 +313,7 @@ export interface LitOptions {
 
 /** Makes a standard material obey the baked city light. */
 export function cityLit<T extends THREE.MeshStandardMaterial>(material: T, maps: ShadeMaps, key = 'plain', opts: LitOptions = {}): T {
+  const carried = CARRIED.has(key);
   material.onBeforeCompile = (shader) => {
     shader.uniforms.citySunMap = { value: maps.sun };
     shader.uniforms.cityCanyonMap = { value: maps.canyon };
@@ -250,7 +324,7 @@ export function cityLit<T extends THREE.MeshStandardMaterial>(material: T, maps:
     );
     if (opts.vertex) shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n${opts.vertex}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <fog_pars_fragment>', `#include <fog_pars_fragment>\n${SHADE_GLSL}\n${opts.declarations ?? ''}`)
+      .replace('#include <fog_pars_fragment>', `#include <fog_pars_fragment>\n${SHADE_GLSL}\n${carried ? HOME_GLSL : ''}\n${opts.declarations ?? ''}`)
       .replace('#include <map_fragment>', `#include <map_fragment>\nvec3 cityPos = cameraPosition + vToPoint;\n${opts.surface ?? ''}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${opts.detail ?? ''}`)
       .replace(
@@ -258,13 +332,15 @@ export function cityLit<T extends THREE.MeshStandardMaterial>(material: T, maps:
         `vec3 cityNormal = normalize((vec4(nonPerturbedNormal, 0.0) * viewMatrix).xyz);
          float citySun = citySunlight(cityPos, cityNormal);
          float cityOpen = cityOpenness(cityPos + cityNormal * 3.0);
+         ${carried ? 'bool home = atHome(cityPos);\nif (home) citySun = homeSun(cityPos) * step(0.0, dot(cityNormal, CITY_SUN));' : ''}
          ${lights}`,
       )
       .replace(
         '#include <lights_fragment_maps>',
         `#include <lights_fragment_maps>
          iblIrradiance *= cityOpen;
-         ${opts.reflection ?? 'radiance *= cityOpen;'}`,
+         ${opts.reflection ?? 'radiance *= cityOpen;'}
+         ${carried ? 'if (home) { iblIrradiance = homeGlow(cityPos, cityNormal); radiance = iblIrradiance * 0.12; }' : ''}`,
       );
   };
   material.customProgramCacheKey = () => `city-${key}`;

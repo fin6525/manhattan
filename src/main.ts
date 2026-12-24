@@ -1,15 +1,19 @@
 import * as THREE from 'three';
 import { CityAudio, Listener } from './audio/CityAudio';
 import { ChaseCamera } from './camera/ChaseCamera';
+import { CarRef, Puller } from './cars/Fleet';
+import { KINDS } from './cars/kinds';
 import { City } from './city/City';
+import { CLOSET, FRONT_DOOR, HOME, STAGE, STREET_DOOR, inside } from './city/home';
 import { BODY, FIXED_DT, tuning } from './config';
-import { clamp, damp, lerp } from './physics/math';
+import { clamp, damp, lerp, smoothstep } from './physics/math';
 import { Avatar } from './player/Avatar';
 import { Input } from './player/Input';
 import { loadOutfit, saveOutfit } from './player/outfit';
 import { PlayerController, PlayerInput } from './player/PlayerController';
 import { WebLines, WebStrand } from './player/WebLines';
 import { Renderer } from './renderer';
+import { CarMarker } from './ui/CarMarker';
 import { DebugView } from './ui/DebugView';
 import { Hud } from './ui/Hud';
 import { MapView } from './ui/MapView';
@@ -19,6 +23,9 @@ import { Wardrobe } from './ui/Wardrobe';
 
 /** Never simulate more than this per frame, so a hitch cannot snowball. */
 const MAX_FRAME = 1 / 20;
+
+/** Something E would do from here. */
+type Use = { words: string; act: () => void };
 
 class Game {
   readonly scene = new THREE.Scene();
@@ -30,6 +37,7 @@ class Game {
   private readonly webs = new WebLines();
   private readonly reticle = new Reticle();
   private readonly debug = new DebugView();
+  private readonly marker = new CarMarker();
   private readonly panel = new TuningPanel();
   private readonly input: Input;
   private readonly map: MapView;
@@ -40,7 +48,7 @@ class Game {
   /** Made on the first press of Play: browsers allow no sound before that. */
   private sound: { ctx: AudioContext; city: CityAudio } | null = null;
   private quietAt = Infinity;
-  private readonly ear: Listener = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vy: 0, vz: 0, airborne: false };
+  private readonly ear: Listener = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vy: 0, vz: 0, airborne: false, indoors: 0, car: null, squeal: { slide: 0, near: 0 } };
 
   /** The world moves while playing, and also while the drawer is open. */
   private running = false;
@@ -59,15 +67,34 @@ class Game {
   private readonly hand = new THREE.Vector3();
   private readonly blink = document.getElementById('blink')!;
 
+  /** What E would do, the car a web would reach, and when to look again. */
+  private use: Use | null = null;
+  private aimed: CarRef | null = null;
+  private lookAt = 0;
+  private readonly aimedAt = new THREE.Vector3();
+  /** The web between a hand and a car. */
+  private towStrand: WebStrand | null = null;
+  /** Climbing into the seat: from where, and how far along. */
+  private readonly boardFrom = new THREE.Vector3();
+  private boarding = 1;
+  private seated = 0;
+  private dressedInGame = false;
+  private readonly puller: Puller;
+  private readonly tmp = new THREE.Vector3();
+  private readonly tmp2 = new THREE.Vector3();
+  private readonly eyeAt = new THREE.Vector3();
+
   constructor(private readonly renderer: Renderer, private readonly hud: Hud, canvas: HTMLCanvasElement) {
     this.city = new City(renderer.gl, this.scene);
     this.player = new PlayerController(this.city.colliders);
+    this.puller = { pos: this.player.pos, vel: this.player.vel, standing: true, feet: 0, yaw: 0 };
+    for (const kind of KINDS) this.city.cars.prepare(kind);
     this.camera = new ChaseCamera(this.city.colliders);
     this.avatar = new Avatar(this.city.shade, this.outfit);
     this.input = new Input(canvas);
     this.map = new MapView(this.city.plan);
     this.wardrobe = new Wardrobe(this.outfit);
-    this.scene.add(this.avatar.object, this.avatar.scarf.mesh, this.webs.group, this.reticle.group, this.debug.group);
+    this.scene.add(this.avatar.object, this.avatar.scarf.mesh, this.webs.group, this.reticle.group, this.marker.group, this.debug.group);
 
     renderer.onResize = (w, h) => {
       this.camera.camera.aspect = w / h;
@@ -88,6 +115,7 @@ class Game {
     this.map.onToggle = (open) => this.toggleMap(open);
     this.map.heightAt = (x, z) => this.player.surfaceAt(x, z);
     this.map.onGo = (x, z) => this.go(x, z);
+    this.map.onHome = () => this.goHome();
     hud.onMap = () => this.toggleMap(true);
     hud.onDress = () => this.toggleWardrobe(true);
     this.wardrobe.onClose = () => this.toggleWardrobe(false);
@@ -96,6 +124,8 @@ class Game {
       saveOutfit(outfit);
     };
     this.input.onReset = () => this.running && this.reset();
+    this.input.onUse = () => this.running && this.pressUse();
+    this.input.onPull = () => this.running && this.pull();
     this.input.onMute = () => {
       if (this.sound) hud.setMuted(this.sound.city.toggleMute());
     };
@@ -175,13 +205,132 @@ class Game {
 
   /** Puts the player down somewhere else. False if there is only water. */
   private go(x: number, z: number): boolean {
-    if (!this.player.teleport(x, z, this.camera.yaw)) return false;
+    if (this.player.surfaceAt(x, z) === null) return false;
+    this.leaveCar(false);
+    this.player.teleport(x, z, this.camera.yaw);
+    this.backToGame();
+    return true;
+  }
+
+  private goHome(): void {
+    this.reset();
+    this.backToGame();
+  }
+
+  private backToGame(): void {
     if (this.map.open) this.toggleMap(false);
     else {
       this.resume();
       if (!this.panel.open) void this.input.capture();
     }
-    return true;
+  }
+
+  // --- doors, cars and webs on cars ------------------------------------------
+
+  private pressUse(): void {
+    // Whatever is in reach right now, not a moment ago.
+    this.lookAt = 0;
+    this.lookAround();
+    this.use?.act();
+    this.lookAt = 0;
+  }
+
+  /** Works out what E and Q would do from here, a few times a second. */
+  private lookAround(): void {
+    if (this.time < this.lookAt) return;
+    this.lookAt = this.time + 0.1;
+    const { player, city, camera } = this;
+    const { fleet } = city;
+    const { pos } = player;
+    this.use = null;
+    this.aimed = null;
+    if (player.state === 'DRIVE') {
+      this.use = { words: 'Get out', act: () => this.leaveCar(true) };
+      return;
+    }
+    const near = (p: { x: number; z: number; reach: number }, y: number) => Math.hypot(pos.x - p.x, pos.z - p.z) < p.reach && Math.abs(player.altitude - y) < 1.2;
+    const floor = HOME.floor;
+    if (near({ x: CLOSET.x, z: inside(CLOSET.d), reach: CLOSET.reach }, floor)) this.use = { words: 'Change clothes', act: () => this.dressAtHome() };
+    else if (near({ x: FRONT_DOOR.x, z: inside(FRONT_DOOR.d), reach: FRONT_DOOR.reach }, floor)) this.use = { words: 'Take the lift down', act: () => this.lift(false) };
+    else if (near(STREET_DOOR, 0.15)) this.use = { words: 'Take the lift home', act: () => this.lift(true) };
+    else if (player.state === 'GROUND' || player.state === 'AIR') {
+      const car = fleet.nearest(pos, player.altitude);
+      if (car && fleet.towing?.item.id !== car.i) this.use = { words: 'Get in', act: () => this.board(car) };
+    }
+    if (player.indoors || fleet.towing) return;
+    this.tmp.copy(pos);
+    this.tmp.y += BODY.chest;
+    camera.camera.getWorldDirection(this.tmp2);
+    this.aimed = fleet.aim(this.tmp, this.tmp2);
+  }
+
+  private board(ref: CarRef): void {
+    const { player, city, camera } = this;
+    const { fleet } = city;
+    if (fleet.towing) fleet.drop();
+    const { car } = fleet.enter(ref);
+    this.boardFrom.copy(this.at);
+    this.boarding = 0;
+    this.seated = 0;
+    player.sit();
+    // Look the way the car points, if the camera is not far off already.
+    const off = Math.abs(Math.atan2(Math.sin(car.yaw - camera.yaw), Math.cos(car.yaw - camera.yaw)));
+    if (off > 2.2) camera.yaw = car.yaw;
+    this.sound?.city.cue('door');
+    this.sound?.city.cue('start');
+  }
+
+  private leaveCar(stand: boolean): void {
+    const { player, city } = this;
+    const mine = city.fleet.mine;
+    if (!mine) return;
+    this.tmp2.copy(mine.car.vel);
+    city.fleet.leave(this.tmp);
+    if (stand) {
+      player.stand(this.tmp, this.tmp2);
+      this.stepEase = 0;
+      this.sound?.city.cue('door');
+    }
+  }
+
+  private lift(up: boolean): void {
+    if (up) {
+      const z = inside(FRONT_DOOR.d - 0.7);
+      this.player.respawn(FRONT_DOOR.x, HOME.floor, z, FRONT_DOOR.yaw);
+    } else this.player.respawn(STREET_DOOR.x, 0.15, STREET_DOOR.z, STREET_DOOR.yaw);
+    this.sound?.city.cue('lift');
+  }
+
+  /** Throws a web at the car in the brackets, or lets go of the one that is stuck to one. */
+  private pull(): void {
+    const { fleet } = this.city;
+    const { player } = this;
+    if (player.state === 'DRIVE' || player.indoors) return;
+    if (fleet.towing) return fleet.drop();
+    this.lookAt = 0;
+    this.lookAround();
+    if (!this.aimed) return;
+    this.shareWithFleet();
+    fleet.tow(this.aimed, this.puller);
+    player.pullHand = player.state === 'SWING' ? -player.hand : 1;
+    player.pulling = fleet.webEnd(new THREE.Vector3());
+    this.towStrand?.letGo(player.vel);
+    this.towStrand = this.webs.fire(this.avatar.handPosition(player.pullHand, this.hand), player.pulling!, null);
+    this.aimed = null;
+    this.sound?.city.cue('web');
+  }
+
+  private shareWithFleet(): void {
+    const { puller, player, camera } = this;
+    puller.standing = player.state === 'GROUND' || player.footing;
+    puller.feet = player.altitude;
+    puller.yaw = camera.yaw;
+  }
+
+  private dressAtHome(): void {
+    this.dressedInGame = true;
+    this.pause();
+    this.toggleWardrobe(true);
   }
 
   private toggleWardrobe(open: boolean): void {
@@ -193,19 +342,24 @@ class Game {
     this.webs.group.visible = !open;
     // Back to where the game was.
     if (!open) this.avatar.update(1 / 60, this.player, this.player.pos, this.camera.yaw, this.camera.pitch);
+    if (!open && this.dressedInGame) {
+      this.dressedInGame = false;
+      this.resume();
+      void this.input.capture();
+    }
   }
 
-  /** Shows the player's figure on the starting ledge, facing the camera. */
+  /** Shows the player's figure in the middle of the room, facing the windows and the camera. */
   private showFigure(dt: number): void {
     const { framing, wardrobe, avatar } = this;
-    const { perch } = this.city.plan;
+    const [x, z] = [STAGE.x, inside(STAGE.d)];
     const ease = damp(6, dt);
     framing.height = lerp(framing.height, wardrobe.look.height, ease);
     framing.distance = lerp(framing.distance, wardrobe.look.distance, ease);
     framing.turn = lerp(framing.turn, wardrobe.turn, damp(14, dt));
-    const floor = perch.y + 1;
-    this.at.set(perch.x, floor + BODY.feet, perch.z);
-    avatar.posing = Math.PI + framing.turn;
+    const floor = HOME.floor;
+    this.at.set(x, floor + BODY.feet, z);
+    avatar.posing = framing.turn;
     avatar.update(dt, this.player, this.at);
     avatar.show(true);
     // The menu covers the left, so the figure stands to the right of the middle.
@@ -216,8 +370,8 @@ class Game {
     const lift = wide ? 0 : -half * framing.distance * 0.5;
     camera.fov = 34;
     camera.up.set(0, 1, 0);
-    camera.position.set(perch.x + side, floor + framing.height + lift + 0.05, perch.z - framing.distance);
-    camera.lookAt(perch.x + side, floor + framing.height + lift, perch.z);
+    camera.position.set(x - side, floor + framing.height + lift + 0.05, z + framing.distance);
+    camera.lookAt(x - side, floor + framing.height + lift, z);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
   }
@@ -233,8 +387,10 @@ class Game {
     }
   }
 
+  /** Back home, where every game begins. */
   reset(): void {
-    const { x, y, z, yaw } = this.city.plan.perch;
+    this.leaveCar(false);
+    const { x, y, z, yaw } = this.city.plan.home;
     this.player.respawn(x, y, z, yaw);
   }
 
@@ -263,16 +419,17 @@ class Game {
       const arrows = this.input.arrows();
       camera.look(arrows.x * dt * 1050, arrows.y * dt * 700);
     } else if (!this.started) {
-      // Behind the title, drift slowly round the ledge.
-      camera.yaw = this.city.plan.perch.yaw - 0.32 + 0.16 * Math.sin(this.time * 0.16);
-      camera.pitch = -0.1;
+      // Behind the title, drift slowly round the room.
+      camera.yaw = this.city.plan.home.yaw - 0.3 + 0.17 * Math.sin(this.time * 0.16);
+      camera.pitch = -0.04;
     }
 
     const move = this.running ? dt : 0;
     this.time += dt;
     this.spare += move;
     // Traffic also runs behind the title, but stops with the pause.
-    if (this.running || !this.started) this.city.traffic.advance(dt);
+    const { fleet } = this.city;
+    if (this.running || !this.started) fleet.tend(dt, player.pos, player.state !== 'DRIVE');
     const before = performance.now();
     while (this.spare >= FIXED_DT) {
       this.spare -= FIXED_DT;
@@ -280,6 +437,7 @@ class Game {
       this.keys.yaw = camera.yaw;
       this.keys.pitch = camera.pitch;
       const wasGrounded = player.state === 'GROUND';
+      this.driveStep();
       player.step(FIXED_DT, this.keys);
       if (wasGrounded && player.state === 'GROUND') this.smoothStep();
       for (const e of player.events) this.react(e);
@@ -292,22 +450,107 @@ class Game {
     this.stepEase *= Math.exp(-15 * dt);
     this.at.lerpVectors(player.prev, player.pos, this.spare / FIXED_DT);
     this.at.y += this.stepEase;
+    if (this.boarding < 1) {
+      // Swing into the seat instead of appearing in it.
+      this.boarding = Math.min(1, this.boarding + move / 0.42);
+      const t = smoothstep(this.boarding, 0, 1);
+      this.at.lerpVectors(this.boardFrom, this.at, t);
+      this.at.y += Math.sin(t * Math.PI) * 0.12;
+    }
+    if (this.running || !this.started) this.city.cars.update(dt, FIXED_DT - this.spare);
+    for (const e of fleet.events) this.reactToCar(e);
+    fleet.events.length = 0;
 
     if (this.wardrobe.open) this.showFigure(dt);
     else {
       if (this.running || !this.started) this.avatar.update(dt, player, this.at, camera.yaw, camera.pitch);
-      this.camera.update(dt, player, this.at);
+      this.camera.update(dt, player, this.cameraSubject(dt));
     }
     if (!this.wardrobe.open) this.avatar.show(camera.gap > 1.15);
     this.drawWebs(move);
     this.reticle.update(dt, player, camera.camera.position);
     if (!this.running) this.reticle.group.visible = false;
+    if (this.running) this.lookAround();
+    this.showHints(dt);
     this.debug.update(this.panel.debug, player);
-    this.city.update(this.time, camera.camera.position, this.at);
+    this.city.update(dt, this.time, camera.camera.position, this.at);
     this.hud.update(dt, player);
-    if (this.started) this.map.update(dt, { x: this.at.x, z: this.at.z, yaw: camera.yaw });
+    if (this.started) this.map.update(dt, { x: this.at.x, z: this.at.z, yaw: camera.yaw, car: fleet.mine ? null : fleet.lastDriven });
     if (this.running) this.listen(dt);
     this.panel.tick(dt, () => this.stats());
+  }
+
+  /** One physics step for the cars, and for whoever sits in one. */
+  private driveStep(): void {
+    const { player, keys } = this;
+    const { fleet } = this.city;
+    const mine = fleet.mine;
+    if (mine) {
+      const c = mine.car.controls;
+      c.gas = keys.moveY;
+      c.steer = -keys.moveX;
+      c.handbrake = keys.web;
+    }
+    if (fleet.loose.length) {
+      this.shareWithFleet();
+      fleet.step(FIXED_DT, this.puller);
+    }
+    if (fleet.mine) {
+      const { car } = fleet.mine;
+      const [x, y, z] = car.shape.seat;
+      player.ride(car.toWorld(x, y, z, this.tmp), car.vel, car.turn, car.steering / 0.62);
+    } else if (fleet.towing && player.state === 'GROUND' && player.speed < 0.6) {
+      // Turn to face the car on the web.
+      this.tmp.subVectors(fleet.towing.item.car.pos, player.pos).setY(0);
+      if (this.tmp.lengthSq() > 4) player.heading.lerp(this.tmp.normalize(), damp(5, FIXED_DT)).normalize();
+    }
+  }
+
+  /** What the camera follows: you, or the middle of your car. */
+  private cameraSubject(dt: number): THREE.Vector3 {
+    const { mine } = this.city.fleet;
+    this.seated = mine ? Math.min(1, this.seated + dt / 0.5) : 0;
+    if (!mine) return this.at;
+    const { car } = mine;
+    car.toWorld(0, car.shape.h * 0.28, 0, this.eyeAt).addScaledVector(car.vel, this.spare - FIXED_DT);
+    return this.eyeAt.lerpVectors(this.at, this.eyeAt, smoothstep(this.seated, 0, 1));
+  }
+
+  private reactToCar(e: City['fleet']['events'][number]): void {
+    const sound = this.sound?.city;
+    if (e.type === 'crash') {
+      sound?.crash(e.at.x, e.at.y, e.at.z, e.force);
+      const d = e.at.distanceTo(this.at);
+      this.camera.landed(e.mine ? 7 + e.force * 2.4 : 9 + (e.force * 1.6) / (1 + d / 7));
+    } else if (e.type === 'horn') sound?.hornAt(e.at.x, e.at.y, e.at.z);
+    else if (e.type === 'alarm') {
+      const item = this.city.fleet.loose.find((l) => l.id === e.id);
+      if (item) sound?.alarm(item.car.pos.x, item.car.pos.y, item.car.pos.z);
+    } else if (e.type === 'splash') {
+      this.city.cars.splash(e.at);
+      sound?.splash(1 / (1 + e.at.distanceTo(this.at) / 25));
+      // Into the river with the car: back to dry land.
+      if (e.mine) this.player.stand(this.tmp.copy(e.at).setY(-6), this.tmp2.set(0, 0, 0));
+    }
+  }
+
+  private showHints(dt: number): void {
+    const { player, hud, use, aimed } = this;
+    const { fleet } = this.city;
+    const target = this.running && aimed ? fleet.centreOf(aimed, this.aimedAt) : null;
+    this.marker.update(dt, target, this.camera.camera);
+    if (!this.running) return hud.setHints([]);
+    const hints: [string, string][] = [];
+    if (player.state === 'DRIVE') {
+      // The controls, for as long as it takes to read them.
+      if (player.stateTime < 9) hints.push(['W A S D', 'Drive'], ['Space', 'Handbrake'], ['H', 'Horn']);
+      hints.push(['E', 'Get out']);
+    } else {
+      if (use) hints.push(['E', use.words]);
+      if (fleet.towing) hints.push(['Q', 'Let go']);
+      else if (target) hints.push(['Q', 'Pull this car']);
+    }
+    hud.setHints(hints);
   }
 
   /** Tells the sound where the player is and how fast the air goes by. */
@@ -321,7 +564,17 @@ class Game {
     ear.vx = player.vel.x;
     ear.vy = player.vel.y;
     ear.vz = player.vel.z;
-    ear.airborne = player.state !== 'GROUND' && !player.footing;
+    ear.airborne = player.state !== 'GROUND' && player.state !== 'DRIVE' && !player.footing;
+    ear.indoors += ((player.indoors ? smoothstep(HOME.front - at.z, -0.5, 4.5) : 0) - ear.indoors) * damp(6, dt);
+    const { fleet } = this.city;
+    const mine = fleet.mine?.car;
+    ear.car = mine ? { speed: mine.forwardSpeed, gas: mine.controls.gas, sporty: clamp((mine.shape.push - 6) / 5.5, 0, 1), horn: this.input.horn } : null;
+    ear.squeal.slide = 0;
+    for (const { car } of fleet.loose) {
+      if (car.asleep || car.slide < 2) continue;
+      const d = car.pos.distanceTo(at);
+      if (car.slide / (1 + d / 9) > ear.squeal.slide / (1 + ear.squeal.near / 9)) [ear.squeal.slide, ear.squeal.near] = [car.slide, d];
+    }
     this.sound.city.volume = tuning.volume;
     this.sound.city.update(dt, ear);
   }
@@ -364,6 +617,19 @@ class Game {
 
   private drawWebs(dt: number): void {
     const { player, avatar, webs } = this;
+    const { fleet } = this.city;
+    if (this.towStrand) {
+      if (fleet.towing && player.pulling) {
+        fleet.webEnd(player.pulling);
+        // The strand is drawn slack for a moment when the car catches up.
+        avatar.handPosition(player.pullHand, this.towStrand.from);
+        this.towStrand.to.copy(player.pulling);
+      } else {
+        this.towStrand.letGo(player.vel);
+        this.towStrand = null;
+        player.pulling = null;
+      }
+    }
     if (this.strand) {
       if (player.state === 'SWING') avatar.handPosition(player.hand, this.strand.from);
       else {

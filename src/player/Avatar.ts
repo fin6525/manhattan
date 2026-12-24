@@ -9,7 +9,7 @@ import { PlayerController, PlayerEvent } from './PlayerController';
 import { Flow, JOINTS, Joint, Pose, SEAT, fromVector, settle, toVector } from './rig';
 import { Scarf } from './Scarf';
 
-type Move = 'ground' | 'perch' | 'roll' | 'air' | 'swing' | 'zip' | 'wallrun' | 'climb' | 'vault';
+type Move = 'ground' | 'perch' | 'roll' | 'air' | 'swing' | 'zip' | 'wallrun' | 'climb' | 'vault' | 'drive';
 
 const DEG = 180 / Math.PI;
 const DOWN = new THREE.Vector3(0, -1, 0);
@@ -55,7 +55,8 @@ export class Avatar {
   private flipAxis = 0;
   private releases = 0;
   private roll = 0;
-  private aim = 0;
+  /** How far each arm has been taken over to hold a web. */
+  private readonly aims = { L: 0, R: 0 };
 
   private readonly lastVel = new THREE.Vector3();
   private lastYaw = 0;
@@ -194,7 +195,7 @@ export class Avatar {
     this.object.position.copy(at).add(this.offset);
     this.spin(dt, p);
     this.object.updateMatrixWorld(true);
-    this.pointArm(p, dt);
+    this.pointArms(p, dt);
 
     if (this.scarfOn) {
       this.joints.chest.getWorldPosition(this.tmp);
@@ -207,6 +208,8 @@ export class Avatar {
     if (this.posing !== null) return 'ground';
     if (p.vaultProgress !== null) return 'vault';
     switch (p.state) {
+      case 'DRIVE':
+        return 'drive';
       case 'SWING':
         return p.footing ? 'ground' : 'swing';
       case 'ZIP':
@@ -216,7 +219,7 @@ export class Avatar {
         return speed > MOVE.wallRunMin + (this.move === 'wallrun' ? -1.5 : 0.5) ? 'wallrun' : 'climb';
       case 'GROUND':
         if (p.recovery > 0 && p.recoveryKind === 'roll') return 'roll';
-        return flat < 0.4 && this.idle > 0.9 && p.altitude > 12 && !p.onStreet ? 'perch' : 'ground';
+        return flat < 0.4 && this.idle > 0.9 && p.altitude > 12 && !p.onStreet && !p.indoors && !p.pulling ? 'perch' : 'ground';
       default:
         return this.flip > 0.12 ? 'roll' : 'air';
     }
@@ -279,6 +282,8 @@ export class Avatar {
         return moves.tuck(pose);
       case 'zip':
         return moves.zip(pose, time);
+      case 'drive':
+        return moves.drive(pose, p.seat.steer, time, look.yaw, look.pitch);
       case 'perch':
         return moves.perch(pose, time, look.yaw, look.pitch);
       case 'swing':
@@ -327,6 +332,14 @@ export class Avatar {
 
   /** Turns the whole body to suit the movement. */
   private orient(dt: number, p: PlayerController, speed: number, flat: number): void {
+    if (this.move === 'drive' && this.posing === null) {
+      // Strapped in: turns exactly with the car.
+      this.object.quaternion.slerp(p.seat.turn, p.stateTime > 0.4 ? 1 : damp(12, dt));
+      this.offset.multiplyScalar(1 - damp(12, dt));
+      this.spinRate.set(0, 0, 0);
+      this.offsetRate.set(0, 0, 0);
+      return;
+    }
     const { up, fwd, tmp } = this;
     /** Stiffness of the turn: low is heavy and slow, high is quick. */
     let k = 13;
@@ -419,23 +432,29 @@ export class Avatar {
     }
   }
 
-  /** Points the web hand at the web. */
-  private pointArm(p: PlayerController, dt: number): void {
-    const holding = p.state === 'SWING' && p.rope.active;
-    this.aim = lerp(this.aim, holding ? 1 : 0, damp(holding ? 18 : 10, dt));
-    if (this.aim < 0.01 || !p.rope.active) return;
+  /** Points each hand at the web it holds: one to swing on, one to pull a car with. */
+  private pointArms(p: PlayerController, dt: number): void {
+    const swinging = p.state === 'SWING' && p.rope.active;
+    for (const s of ['L', 'R'] as const) {
+      const mine = s === 'L' ? -1 : 1;
+      const end = swinging && p.hand === mine ? p.rope.anchor : p.pulling && p.pullHand === mine ? p.pulling : null;
+      this.aims[s] = lerp(this.aims[s], end ? 1 : 0, damp(end ? 18 : 10, dt));
+      if (end && this.aims[s] > 0.01) this.pointArm(s, end, this.aims[s], end === p.rope.anchor ? clamp(p.rope.tension * 0.02, 0, 6) : 16);
+    }
+  }
+
+  private pointArm(s: 'L' | 'R', end: THREE.Vector3, amount: number, bend: number): void {
     // Character's left is +X, which is the left of travel.
-    const s = p.hand < 0 ? 'L' : 'R';
     const arm = this.joints[`arm${s}`];
     arm.getWorldPosition(this.tmp);
-    this.tmp.subVectors(p.rope.anchor, this.tmp).normalize();
+    this.tmp.subVectors(end, this.tmp).normalize();
     this.joints.chest.getWorldQuaternion(this.q).invert();
     this.tmp.applyQuaternion(this.q);
     this.q.setFromUnitVectors(DOWN, this.tmp);
-    arm.quaternion.slerp(this.q, this.aim);
+    arm.quaternion.slerp(this.q, amount);
     // The elbow gives a little as the web takes the weight.
-    this.q.setFromEuler(this.e.set((-8 - clamp(p.rope.tension * 0.02, 0, 6)) / DEG, 0, 0));
-    this.joints[`fore${s}`].quaternion.slerp(this.q, this.aim);
+    this.q.setFromEuler(this.e.set((-8 - bend) / DEG, 0, 0));
+    this.joints[`fore${s}`].quaternion.slerp(this.q, amount);
     arm.updateMatrixWorld(true);
   }
 }

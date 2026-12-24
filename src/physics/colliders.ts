@@ -8,6 +8,11 @@ import { Vector3 } from 'three';
 export const BUILDING = 0;
 export const PROP = 1;
 export const SMALL = 2;
+/**
+ * A stretch of building wall with more building on top of it. Climbable, but it
+ * has no roof of its own to stand on or web to.
+ */
+export const COVERED = 4;
 /** Skip mask for rays that only care about buildings. */
 export const NOT_BUILDINGS = PROP | SMALL;
 
@@ -33,9 +38,24 @@ export interface MovingBoxes {
   readonly tallest: number;
 }
 
+/** Boxes at any angle, that go wherever they are pushed. */
+export interface LooseBodies {
+  /** Which one the last test ended on, or -1. */
+  hitBody: number;
+  /** Highest top under a spot, seen from `fromY`, or -Infinity. */
+  topAt(x: number, z: number, fromY: number, margin: number): number;
+  /** Pushes a standing circle out. Returns how deep it was, writing `normal` and the top. */
+  push(pos: Vector3, radius: number, yLow: number, yHigh: number, normal: Vector3, topOut: { y: number }): number;
+  /** How fast it moves at a spot. */
+  carry(body: number, at: Vector3, out: Vector3): Vector3;
+}
+
 const CELL = 30;
 /** Boxes are filed slightly oversized so that inflated ray tests stay correct. */
 const FILE_MARGIN = 1;
+
+const bodyNormal = new Vector3();
+const bodyTop = { y: 0 };
 
 /**
  * The whole city as axis-aligned boxes in a flat uniform grid.
@@ -48,15 +68,27 @@ export class ColliderWorld {
   /** Street level is 0; outside the shoreline the floor is the river. */
   readonly waterLevel = -3;
 
-  private data: number[] = [];
-  private flags: number[] = [];
-  private lips: number[] = [];
+  readonly data: number[] = [];
+  readonly flags: number[] = [];
+  readonly lips: number[] = [];
   private rims: number[] = [];
+  /** Where the wall above a box ends: its own top, except for covered walls. */
+  private roofs: number[] = [];
+
+  /** The one place with a ceiling. */
+  room: { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number } | null = null;
+  /** Boxes from this one on, `parked` of them, are the parked cars, in plan order. */
+  parkedFrom = 0;
 
   movers: MovingBoxes | null = null;
+  /** Cars that have been knocked loose or driven off. */
+  bodies: LooseBodies | null = null;
   /** Which moving box the last floor or wall test ended on, or -1. */
   floorMover = -1;
   wallMover = -1;
+  /** The same for loose cars. */
+  floorBody = -1;
+  wallBody = -1;
 
   private originX = 0;
   private originZ = 0;
@@ -75,11 +107,12 @@ export class ColliderWorld {
   }
 
   /** `lip` is the height of the parapet around the top of the box, `rim` how far it juts out. */
-  addBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, flag = BUILDING, lip = 0, rim = 0): number {
+  addBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, flag = BUILDING, lip = 0, rim = 0, roof = y1): number {
     this.data.push(x0, y0, z0, x1, y1, z1);
     this.flags.push(flag);
     this.lips.push(lip);
     this.rims.push(rim);
+    this.roofs.push(roof);
     return this.flags.length - 1;
   }
 
@@ -132,7 +165,38 @@ export class ColliderWorld {
   }
 
   topOf(b: number): number {
-    return this.data[b * 6 + 4];
+    return this.roofs[b];
+  }
+
+  /** Takes a box out of the world, or puts it back. For parked cars that drive off. */
+  setSolid(b: number, solid: boolean): void {
+    const i = b * 6;
+    // Sinking it far below the street keeps every other test as it is.
+    const sunk = this.data[i + 1] < -500;
+    if (solid === !sunk) return;
+    const by = solid ? 1000 : -1000;
+    this.data[i + 1] += by;
+    this.data[i + 4] += by;
+  }
+
+  /** True inside the apartment. */
+  isIndoors(x: number, y: number, z: number): boolean {
+    const r = this.room;
+    return r !== null && x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1 && y > r.y0 && y < r.y1;
+  }
+
+  /** Lowest underside above a head at `y`, or Infinity in the open. */
+  ceilingAt(x: number, z: number, y: number): number {
+    const r = this.room;
+    // Only the apartment has one, so everywhere else this costs nothing.
+    if (!r || x < r.x0 || x > r.x1 || z < r.z0 || z > r.z1 + 0.3 || y < r.y0 || y > r.y1 + 0.5) return Infinity;
+    let low = Infinity;
+    this.forEachNear(x, z, 0.1, (b) => {
+      const d = this.data;
+      const i = b * 6;
+      if (x > d[i] && x < d[i + 3] && z > d[i + 2] && z < d[i + 5] && d[i + 1] >= y && d[i + 1] < low) low = d[i + 1];
+    });
+    return low;
   }
 
   /** How far the cornice of a box juts out. */
@@ -271,13 +335,14 @@ export class ColliderWorld {
    */
   groundAt(x: number, z: number, fromY: number, margin = 0.2, lipReach = 0): number {
     let ground = this.isLand(x, z) ? 0 : this.waterLevel;
-    this.floorMover = -1;
+    this.floorMover = this.floorBody = -1;
     this.forEachNear(x, z, Math.max(margin, FILE_MARGIN), (b) => {
       const i = b * 6;
       const d = this.data;
       const inX = Math.min(x - d[i], d[i + 3] - x);
       const inZ = Math.min(z - d[i + 2], d[i + 5] - z);
       const edge = Math.min(inX, inZ);
+      if (this.flags[b] === COVERED) return;
       const lip = this.lips[b];
       if (edge < -Math.max(margin, this.rims[b])) return;
       let top = d[i + 4];
@@ -300,6 +365,14 @@ export class ColliderWorld {
         }
       }
     }
+    if (this.bodies) {
+      const top = this.bodies.topAt(x, z, fromY, margin);
+      if (top > ground) {
+        ground = top;
+        this.floorMover = -1;
+        this.floorBody = this.bodies.hitBody;
+      }
+    }
     return ground;
   }
 
@@ -310,8 +383,8 @@ export class ColliderWorld {
   pushOutOfWalls(pos: Vector3, radius: number, yLow: number, yHigh: number, normal: Vector3, topOut: { y: number }): number {
     let contacts = 0;
     let deepest = 0;
-    this.wallMover = -1;
-    const test = (d: ArrayLike<number>, i: number, mover: number) => {
+    this.wallMover = this.wallBody = -1;
+    const test = (d: ArrayLike<number>, i: number, mover: number, roof: number) => {
       if (d[i + 4] <= yLow || d[i + 1] >= yHigh) return;
       const qx = Math.min(d[i + 3], Math.max(d[i], pos.x));
       const qz = Math.min(d[i + 5], Math.max(d[i + 2], pos.z));
@@ -341,13 +414,25 @@ export class ColliderWorld {
       if (depth >= deepest) {
         deepest = depth;
         normal.set(nx, 0, nz);
-        topOut.y = d[i + 4];
+        topOut.y = roof;
         this.wallMover = mover;
       }
     };
-    this.forEachNear(pos.x, pos.z, radius, (b) => test(this.data, b * 6, -1));
+    this.forEachNear(pos.x, pos.z, radius, (b) => test(this.data, b * 6, -1, this.roofs[b]));
     const m = this.movers;
-    if (m && yLow < m.tallest) for (let k = 0; k < m.count; k++) test(m.boxes, k * 6, k);
+    if (m && yLow < m.tallest) for (let k = 0; k < m.count; k++) test(m.boxes, k * 6, k, m.boxes[k * 6 + 4]);
+    if (this.bodies) {
+      const depth = this.bodies.push(pos, radius, yLow, yHigh, bodyNormal, bodyTop);
+      if (depth > 0) {
+        contacts++;
+        if (depth >= deepest) {
+          normal.copy(bodyNormal);
+          topOut.y = bodyTop.y;
+          this.wallMover = -1;
+          this.wallBody = this.bodies.hitBody;
+        }
+      }
+    }
     return contacts;
   }
 }

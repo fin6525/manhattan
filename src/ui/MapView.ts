@@ -7,6 +7,8 @@ const MINI_REACH = 210;
 
 export interface Place {
   name: string;
+  /** The apartment: go inside, not onto the roof. */
+  home?: boolean;
   x: number;
   z: number;
 }
@@ -16,6 +18,8 @@ export interface MapSubject {
   z: number;
   /** Which way the camera looks. */
   yaw: number;
+  /** The car you left somewhere. */
+  car: { x: number; z: number } | null;
 }
 
 const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -28,6 +32,7 @@ export class MapView {
   open = false;
   /** Asked to go somewhere. Returns false if nobody can stand there. */
   onGo: (x: number, z: number) => boolean = () => false;
+  onHome: () => void = () => {};
   /** Height of the ground or roof at a spot, or null over water. */
   heightAt: (x: number, z: number) => number | null = () => 0;
   onToggle: (open: boolean) => void = () => {};
@@ -39,11 +44,13 @@ export class MapView {
   private readonly big = el<HTMLCanvasElement>('map-view');
   private readonly about = el('map-about');
   private readonly list = el('map-places');
-  private readonly me: MapSubject = { x: 0, z: 0, yaw: 0 };
-  private aim: { x: number; z: number } | null = null;
+  private readonly me: MapSubject = { x: 0, z: 0, yaw: 0, car: null };
+  private aim: { x: number; z: number; home?: boolean } | null = null;
   private clock = 0;
+  private readonly home: { x: number; z: number };
 
   constructor(plan: CityPlan) {
+    this.home = plan.home;
     this.art = drawCity(plan);
     this.mini.addEventListener('click', (e) => {
       // From the keyboard there is no spot to go to: open the big map instead.
@@ -65,7 +72,7 @@ export class MapView {
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = place.name;
-      button.addEventListener('click', () => this.go(place.x, place.z));
+      button.addEventListener('click', () => (place.home ? this.onHome() : this.go(place.x, place.z)));
       for (const on of ['pointerenter', 'focus']) button.addEventListener(on, () => this.point(place));
       for (const off of ['pointerleave', 'blur']) button.addEventListener(off, () => this.point(null));
       item.append(button);
@@ -99,6 +106,13 @@ export class MapView {
     c.fillStyle = WATER;
     c.fillRect(0, 0, size, size);
     c.drawImage(this.art, (me.x - LAND.x0) * SCALE - reach, (me.z - LAND.z0) * SCALE - reach, reach * 2, reach * 2, 0, 0, size, size);
+    const k = size / (MINI_REACH * 2);
+    const pin = (x: number, z: number, home: boolean) => {
+      const [dx, dz] = [(x - me.x) * k, (z - me.z) * k];
+      if (Math.hypot(dx, dz) < size / 2) dot(c, size / 2 + dx, size / 2 + dz, 5 * ratio, home);
+    };
+    pin(this.home.x, this.home.z, true);
+    if (me.car) pin(me.car.x, me.car.z, false);
     marker(c, size / 2, size / 2, me.yaw, 8.5 * ratio);
   }
 
@@ -116,7 +130,7 @@ export class MapView {
     };
   }
 
-  private point(at: { x: number; z: number } | null): void {
+  private point(at: { x: number; z: number; home?: boolean } | null): void {
     this.aim = at;
     this.paint();
     this.describe();
@@ -125,6 +139,10 @@ export class MapView {
   private describe(): void {
     if (!this.aim) {
       this.about.textContent = 'Click anywhere to go there.';
+      return;
+    }
+    if (this.aim.home) {
+      this.about.textContent = 'Your apartment';
       return;
     }
     const h = this.heightAt(this.aim.x, this.aim.z);
@@ -145,6 +163,8 @@ export class MapView {
     const k = w / (LAND.x1 - LAND.x0);
     c.imageSmoothingQuality = 'high';
     c.drawImage(this.art, 0, 0, w, h);
+    dot(c, (this.home.x - LAND.x0) * k, (this.home.z - LAND.z0) * k, 6 * ratio, true);
+    if (me.car) dot(c, (me.car.x - LAND.x0) * k, (me.car.z - LAND.z0) * k, 6 * ratio, false);
     marker(c, (me.x - LAND.x0) * k, (me.z - LAND.z0) * k, me.yaw, 9 * ratio);
     if (this.aim) {
       const [x, y] = [(this.aim.x - LAND.x0) * k, (this.aim.z - LAND.z0) * k];
@@ -160,6 +180,27 @@ export class MapView {
 }
 
 const WATER = '#17313c';
+
+/** Home is a green house, your car an orange square. */
+function dot(c: CanvasRenderingContext2D, x: number, y: number, r: number, home: boolean): void {
+  c.beginPath();
+  if (home) {
+    c.moveTo(x, y - r * 1.25);
+    c.lineTo(x + r * 1.15, y - r * 0.15);
+    c.lineTo(x + r * 0.8, y - r * 0.15);
+    c.lineTo(x + r * 0.8, y + r);
+    c.lineTo(x - r * 0.8, y + r);
+    c.lineTo(x - r * 0.8, y - r * 0.15);
+    c.lineTo(x - r * 1.15, y - r * 0.15);
+  } else c.rect(x - r * 0.62, y - r * 0.9, r * 1.24, r * 1.8);
+  c.closePath();
+  c.fillStyle = home ? '#19a37e' : '#ff7a2e';
+  c.strokeStyle = '#ffffff';
+  c.lineWidth = r * 0.36;
+  c.lineJoin = 'round';
+  c.stroke();
+  c.fill();
+}
 
 /** An arrowhead that points where the camera looks. */
 function marker(c: CanvasRenderingContext2D, x: number, y: number, yaw: number, r: number): void {
@@ -246,7 +287,7 @@ function places(plan: CityPlan): Place[] {
     return { x: middle(top).x, z: top.z1 - 0.25 };
   };
   return [
-    { name: 'Starting ledge', x: plan.perch.x, z: plan.perch.z },
+    { name: 'Home', x: plan.home.x, z: plan.home.z, home: true },
     { name: 'Park meadow', ...middle(plan.park) },
     { name: 'Uptown rooftops', ...tallest(0, 2) },
     { name: 'Midtown towers', ...tallest(PARK.r1 + 1, 16) },

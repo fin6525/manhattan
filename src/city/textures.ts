@@ -113,6 +113,8 @@ class Painter {
         normal[o + 3] = 255;
       }
     }
+    // Safari keeps a painted canvas in memory long after its last use. Not these.
+    for (const c of [this.colour.canvas, this.height.canvas]) c.width = c.height = 0;
     return { map: dataTexture(map, w, h, true, anisotropy), normalMap: dataTexture(normal, w, h, false, anisotropy) };
   }
 }

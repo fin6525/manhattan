@@ -253,6 +253,7 @@ export class PlayerController {
     this.recovery = 0;
     this.pace = 0;
     this.touchdown = 9;
+    this.targetKind = 'none';
     this.setState('DRIVE');
   }
 

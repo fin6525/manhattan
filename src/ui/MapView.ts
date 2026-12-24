@@ -1,3 +1,4 @@
+import { touching } from '../device';
 import type { Challenges } from '../challenges/Challenges';
 import { RING_TINT, TINT } from '../challenges/RingView';
 import type { Course } from '../challenges/courses';
@@ -48,6 +49,7 @@ export class MapView {
   private readonly root = el('map');
   private readonly big = el<HTMLCanvasElement>('map-view');
   private readonly about = el('map-about');
+  private readonly goButton = el<HTMLButtonElement>('map-go');
   private readonly list = el('map-places');
   private readonly courses = el('map-courses');
   private readonly left = el('map-left');
@@ -60,20 +62,25 @@ export class MapView {
     this.home = plan.home;
     this.art = drawCity(plan);
     this.mini.addEventListener('click', (e) => {
-      // From the keyboard there is no spot to go to: open the big map instead.
-      if (e.detail === 0) return this.onToggle(true);
+      // From the keyboard there is no spot to go to, and a finger covers half of
+      // this map: open the big one instead.
+      if (e.detail === 0 || touching()) return this.onToggle(true);
       const r = this.mini.getBoundingClientRect();
       const k = (MINI_REACH * 2) / r.width;
       this.go(this.me.x + (e.clientX - r.left - r.width / 2) * k, this.me.z + (e.clientY - r.top - r.height / 2) * k);
     });
     el('map-close').addEventListener('click', () => this.onToggle(false));
     this.root.addEventListener('click', (e) => e.target === this.root && this.onToggle(false));
-    this.big.addEventListener('pointermove', (e) => this.point(this.toWorld(e)));
-    this.big.addEventListener('pointerleave', () => this.point(null));
+    // A mouse shows what is there before it clicks. A finger picks a spot, can
+    // slide to a better one, and then says so with the button.
+    for (const type of ['pointerdown', 'pointermove'] as const) this.big.addEventListener(type, (e) => this.point(this.toWorld(e)));
+    this.big.addEventListener('pointerleave', () => !touching() && this.point(null));
     this.big.addEventListener('click', (e) => {
+      if (touching()) return;
       const { x, z } = this.toWorld(e);
       this.go(x, z);
     });
+    this.goButton.addEventListener('click', () => this.aim && this.go(this.aim.x, this.aim.z));
     for (const place of places(plan)) {
       this.list.append(this.entry(place.name, place, () => (place.home ? this.onHome() : this.go(place.x, place.z))));
     }
@@ -86,8 +93,8 @@ export class MapView {
     button.type = 'button';
     button.textContent = name;
     button.addEventListener('click', act);
-    for (const on of ['pointerenter', 'focus']) button.addEventListener(on, () => this.point(at));
-    for (const off of ['pointerleave', 'blur']) button.addEventListener(off, () => this.point(null));
+    for (const on of ['pointerenter', 'focus']) button.addEventListener(on, () => !touching() && this.point(at));
+    for (const off of ['pointerleave', 'blur']) button.addEventListener(off, () => !touching() && this.point(null));
     item.append(button);
     return item;
   }
@@ -95,7 +102,7 @@ export class MapView {
   /** What is still to be won. */
   private listCourses(): void {
     const { open, total } = this.challenges;
-    this.left.textContent = open.length ? `Challenges, ${open.length} of ${total} left` : 'All challenges done. Reload the page for new ones.';
+    this.left.textContent = open.length ? `Challenges, ${open.length} of ${total} left` : 'All challenges done';
     this.courses.replaceChildren(
       ...open.map((course) => {
         const item = this.entry(course.name, { x: course.start.x, z: course.start.z, course }, () => this.onCourse(course));
@@ -106,6 +113,8 @@ export class MapView {
         return item;
       }),
     );
+    // Opened from the Home Screen there is no browser button for this.
+    if (!open.length) this.courses.append(this.entry('Reload for six new ones', this.home, () => location.reload()));
   }
 
   setOpen(open: boolean): void {
@@ -116,7 +125,8 @@ export class MapView {
       this.listCourses();
       this.paint();
       this.describe();
-      this.list.querySelector('button')?.focus({ preventScroll: true });
+      this.root.querySelector('.legend')!.scrollTop = 0;
+      if (!touching()) this.list.querySelector('button')?.focus({ preventScroll: true });
     }
   }
 
@@ -193,8 +203,10 @@ export class MapView {
   }
 
   private describe(): void {
+    this.goButton.hidden = !touching();
+    this.goButton.disabled = !this.aim || this.heightAt(this.aim.x, this.aim.z) === null;
     if (!this.aim) {
-      this.about.textContent = 'Click anywhere to go there.';
+      this.about.textContent = touching() ? 'Tap a spot on the map, or pick a place.' : 'Click anywhere to go there.';
       return;
     }
     if (this.aim.course) {

@@ -2,7 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=overlays-content" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
     <title>Manhattan</title>
     <meta name="description" content="Swing, climb, dive and drive across an open city in your browser. Everything you see and hear is generated in code." />
     <meta name="theme-color" content="#0c1114" />
@@ -38,8 +44,22 @@
     <section id="prompt" aria-label="Start">
       <div class="panel" id="menu">
         <h1 class="sign">Manhattan</h1>
-        <p class="lede">Your place is on the 32nd floor. Walk out onto the terrace, step off the edge and hold Space.</p>
-        <dl>
+        <p class="lede">Your place is on the 32nd floor. Walk out onto the terrace, step off the edge and hold <span class="keys">Space</span><span class="fingers">Swing</span>.</p>
+        <dl class="fingers">
+          <dt>Swing</dt>
+          <dd>Hold to swing, let go to launch, tap to zip</dd>
+          <dt>Stick</dt>
+          <dd>Run, climb, steer and drive</dd>
+          <dt>Dive</dt>
+          <dd>Dive in the air, sprint on the ground</dd>
+          <dt>Drag</dt>
+          <dd>Look around, also with the thumb that holds Swing</dd>
+          <dt>Map</dt>
+          <dd>Tap the small map for the whole city</dd>
+          <dt>Words</dt>
+          <dd>Buttons for cars, webs, doors and challenges appear when you can use them</dd>
+        </dl>
+        <dl class="keys">
           <dt>Space</dt>
           <dd>Hold to swing, let go to launch, tap to zip</dd>
           <dt>W A S D</dt>
@@ -80,8 +100,24 @@
 
     <button id="minimap" type="button" aria-label="Map. Click a spot to go there, or press M for the whole city">
       <canvas id="minimap-view" aria-hidden="true"></canvas>
-      <span aria-hidden="true">M</span>
+      <span class="keys" aria-hidden="true">M</span>
+      <span class="fingers" aria-hidden="true">Map</span>
     </button>
+
+    <div id="touch" role="group" aria-label="On-screen controls">
+      <div id="stick-zone"><div id="stick"><i id="stick-knob"></i></div></div>
+      <div id="pads">
+        <button id="pad-dive" type="button" data-key="ShiftLeft">Dive</button>
+        <button id="pad-horn" type="button" data-key="KeyH" hidden>Horn</button>
+        <button id="pad-swing" type="button" data-key="Space">Swing</button>
+      </div>
+      <div id="tools">
+        <button id="tool-home" type="button" data-key="KeyR" aria-label="Go home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5M6.5 10v9h11v-9M10.5 19v-5h3v5" /></svg></button>
+        <button id="tool-sound" type="button" data-key="KeyN" aria-label="Sound" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.500Z" /><path class="on" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.500a7.8 7.8 0 0 1 0 11" /><path class="no" d="m15.5 9.5 5 5m0-5-5 5" /></svg></button>
+        <button id="tool-tune" type="button" data-key="KeyT" aria-label="Tuning"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m5 0h2M4 12h2m5 0h9M4 17h9m5 0h2" /><circle cx="15.5" cy="7" r="2.3" /><circle cx="8.5" cy="12" r="2.3" /><circle cx="15.5" cy="17" r="2.3" /></svg></button>
+        <button id="tool-pause" type="button" data-key="Escape" aria-label="Pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fat" d="M8.5 6v12M15.5 6v12" /></svg></button>
+      </div>
+    </div>
 
     <section id="map" role="dialog" aria-modal="true" aria-label="Map of the city" hidden>
       <div class="sheet">
@@ -89,6 +125,7 @@
         <div class="legend">
           <h2>Map</h2>
           <p id="map-about" role="status"></p>
+          <button id="map-go" type="button" hidden>Go here</button>
           <ul id="map-places"></ul>
           <h3 id="map-left"></h3>
           <ul id="map-courses"></ul>

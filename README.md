@@ -1,6 +1,6 @@
 # Manhattan
 
-**Play it now: <https://fin6525.github.io/manhattan/>** (you need a keyboard, and a mouse or trackpad)
+**Play it now: <https://fin6525.github.io/manhattan/>** (on a computer, iPhone or iPad)
 
 An original open-city game for the browser. Wake up in your own apartment on the 32nd floor, walk out onto the terrace and jump. Swing between buildings on real rope physics, climb them by hand, take any car for a drive, crash it, or throw a web at one and pull it up to your roof. Then race the clock: six new challenges wait around the city every time you load the game. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
 
@@ -22,6 +22,8 @@ To start it without typing, click the ▷ next to **dev** in the **NPM Scripts**
 
 `npm run build` makes a standalone version in `dist/`, and `npm run preview` serves it.
 
+To try it on a phone or tablet on the same Wi-Fi, run `npm run dev -- --host` and open the **Network** address it prints.
+
 Use your normal browser, not VS Code's built-in preview, because the preview cannot capture the mouse.
 
 ## Controls
@@ -40,6 +42,25 @@ Use your normal browser, not VS Code's built-in preview, because the preview can
 | **N** | Sound on or off. The volume is in the tuning drawer. |
 | **T** | Tuning drawer. The city keeps running while you drag the sliders; click the city to take control again. |
 | **Esc** | Pause and free the mouse |
+
+### iPhone and iPad
+
+The on-screen controls appear by themselves on a touch screen. They press the same keys, so everything works as on a computer. Connect a keyboard to an iPad and they step aside until you touch the screen again.
+
+| On the screen | Same as | What it does |
+| --- | --- | --- |
+| Stick, left thumb | **W A S D** | Run, climb, steer and drive. It moves to wherever your thumb lands on the left. |
+| Drag anywhere else | **Mouse** | Look and aim. Also works with the thumb that is holding a button, so you can hold Swing and steer. |
+| **Swing** (**Brake** in a car) | **Space** | Hold to swing, let go to launch, tap to zip. In a car, the handbrake. |
+| **Dive** (**Sprint** on the ground, **Let go** on a wall) | **Shift** | |
+| **Horn**, in a car | **H** | |
+| White buttons with words | **E**, **Q**, **R**, **X** | Get in, Pull this car, Start, Back to the last ring, Give up. They show up when there is something to do. You can also tap the car in the brackets. |
+| Small map | **M** | Opens the big map. Tap or slide to a spot, then **Go here**. |
+| Buttons at the top right | **R**, **N**, **T**, **Esc** | Home, sound, tuning, pause |
+
+It plays upright or sideways; sideways shows more. For the full screen, tap **Share** in Safari, then **Add to Home Screen**, and open it from there. No sound? Check that the iPhone is not on silent.
+
+### In a car, at home and in the challenges
 
 **Driving:** W and S for the pedals, A and D to steer, Space for the handbrake, H for the horn, E to get out (at any speed). The camera settles behind the car when you leave the mouse alone.
 
@@ -75,6 +96,7 @@ Getting speed: dive, fire a web near the bottom, hold it through the low point, 
 index.html               page, HUD and start screen
 src/
   main.ts                start-up, the frame loop, and how the parts connect
+  device.ts              phone, tablet or computer, and whether fingers or keys are in use
   config.ts              every number that shapes the feel (the drawer edits these live)
   renderer.ts            WebGL set-up, and lowering resolution if frames get slow
   style.css
@@ -123,7 +145,9 @@ src/
     MapView.ts           the mini-map, the big map and teleporting
     Wardrobe.ts          the clothes menu
     RaceHud.ts           the timer, medals and big words
+    TouchControls.ts     the stick and buttons for phones and tablets
     Hud.ts  Reticle.ts  CarMarker.ts  TuningPanel.ts  DebugView.ts
+public/                  the icon and name for the Home Screen
 .github/workflows/
   deploy.yml             builds and publishes the website
 ```

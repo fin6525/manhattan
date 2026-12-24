@@ -52,7 +52,7 @@ export class Wardrobe {
       this.turn += (e.clientX - last) * 0.011;
       last = e.clientX;
     });
-    window.addEventListener('pointerup', () => (last = null));
+    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => (last = null));
     this.sync();
   }
 

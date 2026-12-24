@@ -9,6 +9,7 @@ import type { Course } from './challenges/courses';
 import { City } from './city/City';
 import { CLOSET, FRONT_DOOR, HOME, STAGE, STREET_DOOR, inside } from './city/home';
 import { BODY, FIXED_DT, tuning } from './config';
+import { APPLE, HANDHELD, STANDALONE, touching } from './device';
 import { clamp, damp, lerp, smoothstep } from './physics/math';
 import { Avatar } from './player/Avatar';
 import { Input } from './player/Input';
@@ -22,6 +23,7 @@ import { Hud } from './ui/Hud';
 import { MapView } from './ui/MapView';
 import { RaceHud, clock } from './ui/RaceHud';
 import { Reticle } from './ui/Reticle';
+import { TouchControls } from './ui/TouchControls';
 import { TuningPanel } from './ui/TuningPanel';
 import { Wardrobe } from './ui/Wardrobe';
 
@@ -44,6 +46,7 @@ class Game {
   private readonly marker = new CarMarker();
   private readonly panel = new TuningPanel();
   private readonly input: Input;
+  private readonly touch: TouchControls;
   private readonly map: MapView;
   /** New ones every time the page loads; what is won is not remembered. */
   readonly challenges: Challenges;
@@ -61,6 +64,7 @@ class Game {
 
   /** Made on the first press of Play: browsers allow no sound before that. */
   private sound: { ctx: AudioContext; city: CityAudio } | null = null;
+  private muted = false;
   private quietAt = Infinity;
   private readonly ear: Listener = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vy: 0, vz: 0, airborne: false, indoors: 0, car: null, squeal: { slide: 0, near: 0 } };
 
@@ -106,6 +110,8 @@ class Game {
     this.camera = new ChaseCamera(this.city.colliders);
     this.avatar = new Avatar(this.city.shade, this.outfit);
     this.input = new Input(canvas);
+    this.touch = new TouchControls(this.input, canvas);
+    this.touch.onTap = (x, y) => this.tapCity(x, y);
     this.challenges = new Challenges(this.city.plan, Math.floor(Math.random() * 2 ** 31));
     this.rings = new RingView(this.challenges);
     this.map = new MapView(this.city.plan, this.challenges);
@@ -145,10 +151,10 @@ class Game {
     this.input.onUse = () => this.running && this.pressUse();
     this.input.onPull = () => this.running && this.pull();
     this.input.onMute = () => {
-      if (this.sound) hud.setMuted(this.sound.city.toggleMute());
+      if (this.sound) hud.setMuted((this.muted = this.sound.city.toggleMute()));
     };
     // Safari stops the sound when the tab is left; any key or click brings it back.
-    for (const type of ['keydown', 'pointerdown', 'focus']) window.addEventListener(type, () => this.running && this.wakeSound());
+    for (const type of ['keydown', 'pointerdown', 'touchend', 'focus']) window.addEventListener(type, () => this.running && this.wakeSound());
     document.addEventListener('visibilitychange', () => document.hidden && !this.map.open && this.pause());
     this.input.onTune = () => this.toggleTuning(!this.panel.open);
     this.input.onEscape = () => {
@@ -202,7 +208,14 @@ class Game {
     // Stop the audio engine once it has faded out.
     this.quietAt = performance.now() + 600;
     this.input.free();
+    this.touch.letGo();
     this.hud.setPrompt('paused');
+  }
+
+  /** The picture is gone for good: stop everything. */
+  halt(): void {
+    this.pause();
+    this.started = false;
   }
 
   /** The big map stops the world and frees the mouse. */
@@ -215,6 +228,7 @@ class Game {
       this.running = false;
       this.sound?.city.setPlaying(false);
       this.input.free();
+      this.touch.letGo();
     } else {
       this.resume();
       void this.input.capture();
@@ -339,7 +353,7 @@ class Game {
       race.say({ gold: 'Gold', silver: 'Silver', bronze: 'Bronze' }[e.medal], `${e.course.name} in ${clock(e.time)}. ${rest}.`, e.medal, left ? 5 : 9);
       sound?.cue('won');
     } else {
-      race.say(e.why === 'time' ? 'Out of time' : 'Given up', 'Press E to try again.', 'lost', 5);
+      race.say(e.why === 'time' ? 'Out of time' : 'Given up', touching() ? 'Tap Try again for another go.' : 'Press E to try again.', 'lost', 5);
       sound?.cue('lost');
     }
   }
@@ -446,6 +460,14 @@ class Game {
     this.sound?.city.cue('web');
   }
 
+  /** A tap on the car in the brackets does what the button does. */
+  private tapCity(x: number, y: number): void {
+    if (!this.running || !this.aimed) return;
+    const p = this.tmp.copy(this.aimedAt).project(this.camera.camera);
+    const [w, h] = [window.innerWidth, window.innerHeight];
+    if (p.z < 1 && Math.hypot(((p.x + 1) / 2) * w - x, ((1 - p.y) / 2) * h - y) < 60) this.pull();
+  }
+
   private shareWithFleet(): void {
     const { puller, player, camera } = this;
     puller.standing = player.state === 'GROUND' || player.footing;
@@ -463,6 +485,7 @@ class Game {
     this.wardrobe.setOpen(open);
     this.hud.setDressing(open);
     this.avatar.posing = open ? 0 : null;
+    if (!open) this.camera.camera.clearViewOffset();
     this.avatar.cut();
     this.framing.turn = this.wardrobe.turn;
     this.webs.group.visible = !open;
@@ -491,13 +514,15 @@ class Game {
     // The menu covers the left, so the figure stands to the right of the middle.
     const { camera } = this.camera;
     const wide = camera.aspect > 1.05;
-    const half = Math.tan(THREE.MathUtils.degToRad(17));
+    // Below it, on a phone held upright: then the figure gets the upper half.
+    const half = Math.tan(THREE.MathUtils.degToRad(17)) * (wide ? 1 : 1.75);
     const side = wide ? half * camera.aspect * framing.distance * 0.4 : 0;
-    const lift = wide ? 0 : -half * framing.distance * 0.5;
-    camera.fov = 34;
+    camera.fov = 2 * THREE.MathUtils.radToDeg(Math.atan(half));
+    if (wide) camera.clearViewOffset();
+    else camera.setViewOffset(camera.aspect, 1, 0, 0.23, camera.aspect, 1);
     camera.up.set(0, 1, 0);
-    camera.position.set(x - side, floor + framing.height + lift + 0.05, z + framing.distance);
-    camera.lookAt(x - side, floor + framing.height + lift, z);
+    camera.position.set(x - side, floor + framing.height + 0.05, z + framing.distance);
+    camera.lookAt(x - side, floor + framing.height, z);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
   }
@@ -609,6 +634,7 @@ class Game {
     this.debug.update(this.panel.debug, player);
     this.city.update(dt, this.time, camera.camera.position, this.at);
     this.hud.update(dt, player);
+    if (touching()) this.touch.update({ state: player.state, racing: this.challenges.busy, muted: this.muted });
     if (this.started) this.map.update(dt, { x: this.at.x, z: this.at.z, yaw: camera.yaw, car: fleet.mine ? null : fleet.lastDriven });
     if (this.running) this.listen(dt);
     this.panel.tick(dt, () => this.stats());
@@ -847,11 +873,15 @@ async function boot(): Promise<void> {
   const game = new Game(renderer, hud, canvas);
   await renderer.gl.compileAsync(game.scene, game.camera.camera);
   renderer.gl.setAnimationLoop((now) => game.frame(now));
-  // A phone has nothing to steer with.
-  const keys = !window.matchMedia('(any-pointer: fine)').matches;
-  hud.setPrompt('start', keys ? 'You need a keyboard and a mouse or trackpad to play.' : '');
+  // Phones drop the picture when they run short of memory. There is no getting it back.
+  canvas.addEventListener('webglcontextlost', () => {
+    renderer.gl.setAnimationLoop(null);
+    game.halt();
+    hud.setPrompt('lost', 'Your device needed the memory for something else.');
+  });
+  hud.setPrompt('start', APPLE && !STANDALONE ? 'For the full screen, tap Share in Safari, then Add to Home Screen.' : '');
   play.disabled = false;
-  play.focus();
+  if (!HANDHELD) play.focus();
   if (import.meta.env.DEV) Object.assign(window, { game });
 }
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PHONE } from '../device';
 import { HOME, LAMPS, PANE, WINDOWS } from './home';
 import { CityPlan, LAND } from './layout';
 
@@ -415,6 +416,7 @@ export interface Atmosphere {
 }
 
 const SHADOW_HALF = 46;
+const SHADOW_SIZE = PHONE ? 1024 : 2048;
 
 export function createAtmosphere(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Atmosphere {
   // Only switches the fog code on; the real colours are in the shader above.
@@ -443,7 +445,7 @@ export function createAtmosphere(renderer: THREE.WebGLRenderer, scene: THREE.Sce
 
   const sun = new THREE.DirectionalLight(0xffb469, 6.2);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.mapSize.set(SHADOW_SIZE, SHADOW_SIZE);
   const cam = sun.shadow.camera;
   cam.left = cam.bottom = -SHADOW_HALF;
   cam.right = cam.top = SHADOW_HALF;
@@ -456,7 +458,7 @@ export function createAtmosphere(renderer: THREE.WebGLRenderer, scene: THREE.Sce
   // Snap the shadow map to whole texels, or shadows shimmer as the player moves.
   const right = new THREE.Vector3().crossVectors(SUN_DIRECTION, new THREE.Vector3(0, 1, 0)).normalize();
   const up = new THREE.Vector3().crossVectors(right, SUN_DIRECTION).normalize();
-  const texel = (SHADOW_HALF * 2) / 2048;
+  const texel = (SHADOW_HALF * 2) / SHADOW_SIZE;
   const centre = new THREE.Vector3();
   return {
     sky,

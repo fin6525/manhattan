@@ -6,6 +6,11 @@
   --soft: rgb(255 255 255 / 0.78);
   --glass: rgb(12 17 20 / 0.72);
   --line: rgb(255 255 255 / 0.18);
+  /* The notch, the rounded corners and the bar at the bottom of an iPhone. */
+  --top: env(safe-area-inset-top, 0px);
+  --right: env(safe-area-inset-right, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px);
+  --left: env(safe-area-inset-left, 0px);
   font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
   color: var(--ink);
   background: #0c1114;
@@ -23,6 +28,10 @@ body {
   overscroll-behavior: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 #view {
@@ -32,6 +41,7 @@ body {
   height: 100%;
   display: block;
   outline: none;
+  touch-action: none;
 }
 
 [hidden] {
@@ -311,7 +321,7 @@ kbd {
   inset: 0;
   display: grid;
   align-items: center;
-  padding: 32px clamp(24px, 7vw, 104px);
+  padding: calc(32px + var(--top)) calc(clamp(24px, 7vw, 104px) + var(--right)) calc(32px + var(--bottom)) calc(clamp(24px, 7vw, 104px) + var(--left));
   overflow-y: auto;
   background: linear-gradient(90deg, rgb(12 17 20 / 0.86) 0%, rgb(12 17 20 / 0.62) 38%, transparent 72%);
 }
@@ -358,6 +368,13 @@ button {
   font: inherit;
   color: inherit;
   cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* Words for one way of playing or the other. */
+body:not(.touch) .fingers,
+.touch .keys {
+  display: none;
 }
 
 button:focus-visible,
@@ -388,8 +405,10 @@ h2 {
   border-radius: 5px;
 }
 
-.quiet:hover {
-  background: rgb(255 255 255 / 0.16);
+@media (hover: hover) {
+  .quiet:hover {
+    background: rgb(255 255 255 / 0.16);
+  }
 }
 
 #play,
@@ -403,9 +422,11 @@ h2 {
   border-radius: 5px;
 }
 
-#play:hover,
-#wardrobe-done:hover {
-  background: #dfeee8;
+@media (hover: hover) {
+  #play:hover,
+  #wardrobe-done:hover {
+    background: #dfeee8;
+  }
 }
 
 #play:disabled {
@@ -493,8 +514,10 @@ legend {
   border-radius: 5px;
 }
 
-.chip:hover span {
-  background: rgb(255 255 255 / 0.16);
+@media (hover: hover) {
+  .chip:hover span {
+    background: rgb(255 255 255 / 0.16);
+  }
 }
 
 .chip input:checked + span {
@@ -604,6 +627,8 @@ legend {
   /* The island is 1572 m by 2088 m. */
   aspect-ratio: 1572 / 2088;
   height: min(82vh, 860px);
+  height: min(82dvh, 860px);
+  touch-action: none;
   border-radius: 5px;
   cursor: crosshair;
 }
@@ -639,7 +664,7 @@ legend {
   height: 11px;
   margin-right: 9px;
   border-radius: 50%;
-  background: var(--tint);
+  background: var(--tint, #ffffff);
 }
 
 #map-courses span {
@@ -681,16 +706,34 @@ legend {
   border-bottom: 1px solid var(--line);
 }
 
-:is(#map-places, #map-courses) button:hover {
-  text-decoration: underline;
-  text-underline-offset: 4px;
+@media (hover: hover) {
+  :is(#map-places, #map-courses) button:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
 }
 
 #map-close {
   margin-top: auto;
 }
 
-@media (max-width: 720px) {
+#map-go {
+  padding: 12px 22px;
+  margin-bottom: 14px;
+  font-size: 17px;
+  font-weight: 700;
+  color: #0c1114;
+  background: #ffffff;
+  border: 0;
+  border-radius: 5px;
+}
+
+#map-go:disabled {
+  color: var(--soft);
+  background: rgb(255 255 255 / 0.14);
+}
+
+@media (max-width: 1000px) and (orientation: portrait) {
   .sheet {
     flex-direction: column;
   }
@@ -713,6 +756,556 @@ legend {
   #minimap {
     width: 128px;
     height: 128px;
+  }
+}
+
+/* ---- on-screen controls ---- */
+
+#touch {
+  display: none;
+}
+
+.touch.playing #touch {
+  display: block;
+}
+
+.touch {
+  /* The big button. Everything else is sized from it. */
+  --pad: clamp(74px, 20vmin, 104px);
+  /* From the edge of the screen to where a thumb rests: further in on a tablet. */
+  --reach: clamp(14px, 4vmin, 40px);
+  --low: calc(clamp(18px, 6vmin, 72px) + var(--bottom) * 0.6);
+  --tool: 44px;
+  --mini: clamp(92px, 25vmin, 168px);
+}
+
+#stick-zone {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 44vw;
+  height: 66%;
+  touch-action: none;
+}
+
+#stick {
+  position: absolute;
+  left: calc(var(--left) + var(--reach) + var(--pad) * 0.82);
+  top: calc(100% - var(--low) - var(--pad) * 0.74);
+  width: calc(var(--pad) * 1.5);
+  height: calc(var(--pad) * 1.5);
+  margin: calc(var(--pad) * -0.75) 0 0 calc(var(--pad) * -0.75);
+  background: rgb(12 17 20 / 0.24);
+  border: 2px solid rgb(255 255 255 / 0.42);
+  border-radius: 50%;
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+#stick.held {
+  border-color: rgb(255 255 255 / 0.8);
+  opacity: 1;
+}
+
+#stick-knob {
+  position: absolute;
+  inset: 27%;
+  background: rgb(255 255 255 / 0.62);
+  border-radius: 50%;
+}
+
+.held #stick-knob {
+  background: rgb(255 255 255 / 0.92);
+}
+
+#pads button {
+  position: fixed;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font-size: calc(var(--pad) * 0.2);
+  font-weight: 700;
+  text-shadow: 0 1px 5px rgb(0 0 0 / 0.5);
+  background: rgb(12 17 20 / 0.42);
+  border: 2px solid rgb(255 255 255 / 0.62);
+  border-radius: 50%;
+  touch-action: none;
+}
+
+#pads :is(#pad-swing) {
+  right: calc(var(--right) + var(--reach));
+  bottom: calc(var(--low) + var(--pad) * 0.12);
+  width: var(--pad);
+  height: var(--pad);
+  background: rgb(0 105 78 / 0.72);
+  border-color: var(--sign-edge);
+}
+
+#pads :is(#pad-dive, #pad-horn) {
+  right: calc(var(--right) + var(--reach) + var(--pad) * 1.14);
+  bottom: var(--low);
+  width: calc(var(--pad) * 0.8);
+  height: calc(var(--pad) * 0.8);
+  font-size: calc(var(--pad) * 0.18);
+}
+
+#pads button[data-key].held {
+  color: #0c1114;
+  text-shadow: none;
+  background: #ffffff !important;
+}
+
+/* E, Q, R and X: words you can press, over the big button. */
+.touch #hint {
+  left: auto;
+  right: calc(var(--right) + var(--reach));
+  bottom: calc(var(--low) + var(--pad) * 1.26);
+  transform: none;
+  flex-direction: column-reverse;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  gap: 9px;
+  max-width: 60vw;
+  padding: 0;
+  background: none;
+  pointer-events: none;
+}
+
+#hint button {
+  min-height: 44px;
+  padding: 0 18px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #0c1114;
+  background: rgb(255 255 255 / 0.93);
+  border: 0;
+  border-radius: 22px;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.3);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+#hint button:active {
+  background: #bfe3d6;
+}
+
+#hint button[data-key="KeyX"] {
+  color: #ffffff;
+  background: rgb(12 17 20 / 0.66);
+}
+
+#tools {
+  position: fixed;
+  top: calc(12px + var(--top));
+  right: calc(12px + var(--right));
+  display: flex;
+  gap: 8px;
+}
+
+#tools button {
+  display: grid;
+  place-items: center;
+  width: var(--tool);
+  height: var(--tool);
+  padding: 0;
+  background: rgb(12 17 20 / 0.46);
+  border: 1px solid rgb(255 255 255 / 0.26);
+  border-radius: 10px;
+}
+
+#tools button:active {
+  background: rgb(255 255 255 / 0.3);
+}
+
+#tools svg {
+  width: 25px;
+  height: 25px;
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#tools .fat {
+  stroke-width: 3.6;
+}
+
+#tool-sound:not(.off) .no,
+#tool-sound.off .on {
+  display: none;
+}
+
+/* The corners the thumbs need are cleared: map and speed go to the top left. */
+.touch #minimap {
+  top: calc(12px + var(--top));
+  left: calc(12px + var(--left));
+  right: auto;
+  bottom: auto;
+  width: var(--mini);
+  height: var(--mini);
+}
+
+.touch:not(.playing) #minimap {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.touch #hud {
+  top: calc(12px + var(--top));
+  left: calc(24px + var(--left) + var(--mini));
+  bottom: auto;
+}
+
+.touch #state {
+  font-size: 12px;
+  padding: 6px 10px 5px;
+}
+
+.touch .speed {
+  font-size: 38px;
+  margin-top: 7px;
+}
+
+.touch .speed small {
+  font-size: 15px;
+  margin-left: 5px;
+}
+
+.touch .altitude {
+  font-size: 14px;
+  margin-top: 2px;
+}
+
+.touch #muted,
+.touch #tuning:not(.open) #tuning-tab {
+  display: none;
+}
+
+.touch #race {
+  top: calc(12px + var(--top));
+  left: 50%;
+  transform: translateX(-50%);
+  justify-items: center;
+  gap: 3px;
+  padding: 0 14px 9px;
+}
+
+.touch #race-name {
+  margin-left: 0;
+  font-size: 14px;
+  padding: 7px 12px 6px;
+}
+
+.touch #race-time {
+  font-size: 32px;
+  margin-top: 2px;
+}
+
+.touch #race-ring {
+  font-size: 14px;
+}
+
+/* Two short rows under the name, to leave the view free. */
+.touch #race.racing {
+  grid-template-columns: auto auto;
+  column-gap: 16px;
+  align-items: center;
+}
+
+.touch #race.racing #race-name {
+  grid-column: 1 / -1;
+}
+
+.touch #race.racing #race-way {
+  grid-area: 2 / 2;
+}
+
+.touch #race.racing :is(#race-ring, #race-medals) {
+  grid-row: 3;
+}
+
+/* Only the medal that can still be won. */
+.touch #race.racing #race-medals .gone,
+.touch #race.racing #race-medals li:not(.gone) ~ li:not(.gone) {
+  display: none;
+}
+
+.touch.tuned :is(#pads, #hint, #tools) {
+  display: none;
+}
+
+.touch #tuning {
+  width: calc(296px + var(--right));
+}
+
+.touch #tuning-tab {
+  top: calc(12px + var(--top));
+  min-height: 44px;
+}
+
+.touch #tuning-body {
+  padding: calc(20px + var(--top)) calc(22px + var(--right)) calc(24px + var(--bottom)) 22px;
+  touch-action: pan-y;
+}
+
+.touch .slider input {
+  height: 32px;
+}
+
+.touch #banner {
+  top: 42%;
+}
+
+.touch #banner-big {
+  font-size: clamp(48px, 16vmin, 112px);
+}
+
+.touch [data-look="lost"] #banner-big {
+  font-size: clamp(36px, 11vmin, 76px);
+}
+
+.touch #banner-small {
+  font-size: clamp(16px, 4.4vmin, 21px);
+}
+
+@media (orientation: landscape) and (max-width: 780px) {
+  .touch #race:not(.racing) #race-medals {
+    flex-direction: column;
+    gap: 2px;
+  }
+}
+
+/* Upright: the sides are short, so the tools stand in a column. */
+@media (orientation: portrait) {
+  .touch #tools {
+    flex-direction: column-reverse;
+  }
+  .touch #race {
+    top: calc(24px + var(--top) + var(--mini));
+    left: calc(12px + var(--left));
+    transform: none;
+    justify-items: start;
+  }
+  .touch #stick-zone {
+    width: 50vw;
+    height: 46%;
+  }
+  .touch {
+    --low: calc(clamp(30px, 9vmin, 84px) + var(--bottom) * 0.6);
+  }
+}
+
+/* Menus for fingers. */
+.touch .actions button {
+  min-height: 48px;
+}
+
+.touch #menu {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 480px;
+}
+
+.touch #menu .actions {
+  order: 1;
+  margin: 0 0 10px;
+}
+
+.touch #menu #note {
+  order: 2;
+  min-height: 0;
+  margin: 0 0 14px;
+}
+
+.touch #menu dl {
+  order: 3;
+}
+
+.touch .lede {
+  margin: 18px 0 18px;
+}
+
+.touch #prompt {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.touch #map {
+  padding: calc(10px + var(--top)) calc(10px + var(--right)) calc(10px + var(--bottom)) calc(10px + var(--left));
+}
+
+.touch :is(#map-places, #map-courses) button {
+  min-height: 44px;
+  padding: 0;
+  font-size: 16px;
+}
+
+.touch .swatch {
+  width: 36px;
+  height: 36px;
+}
+
+.touch .chip span {
+  padding: 10px 15px;
+}
+
+/* Done stays in reach while the clothes scroll. */
+.touch #wardrobe {
+  max-height: calc(100vh - 64px - var(--top) - var(--bottom));
+  max-height: calc(100dvh - 64px - var(--top) - var(--bottom));
+  padding: 4px;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+.touch #wardrobe .actions {
+  position: sticky;
+  bottom: -4px;
+  margin-top: 0;
+  padding: 10px 0;
+  background: rgb(12 17 20 / 0.94);
+}
+
+.touch .legend {
+  max-height: min(82vh, 860px);
+  max-height: min(82dvh, 860px);
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+.legend > * {
+  flex: none;
+}
+
+/* There is less room for the list here, so what people look for comes first. */
+.touch :is(#map-left, #map-courses) {
+  order: 1;
+  margin-top: 0;
+}
+
+.touch #map-places {
+  order: 2;
+  margin-bottom: 14px;
+}
+
+.touch #map-close {
+  order: 3;
+}
+
+/* A phone on its side: hardly any height, plenty of width. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .touch #prompt {
+    align-items: center;
+    padding-top: calc(16px + var(--top));
+    padding-bottom: calc(16px + var(--bottom));
+    background: linear-gradient(90deg, rgb(12 17 20 / 0.86) 0%, rgb(12 17 20 / 0.7) 60%, rgb(12 17 20 / 0.45) 100%);
+  }
+  .touch #menu {
+    display: grid;
+    grid-template-columns: minmax(250px, 0.9fr) 1.1fr;
+    grid-template-rows: auto auto auto 1fr;
+    column-gap: 36px;
+    max-width: 780px;
+  }
+  .touch #menu > * {
+    grid-column: 1;
+    justify-self: start;
+  }
+  .touch #menu dl {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    align-self: center;
+  }
+  .touch .lede {
+    font-size: 16px;
+    margin: 14px 0;
+  }
+  .touch #wardrobe {
+    width: min(400px, 50vw);
+    max-height: calc(100vh - 32px - var(--top) - var(--bottom));
+    max-height: calc(100dvh - 32px - var(--top) - var(--bottom));
+  }
+  .touch #wardrobe .hint {
+    margin: 4px 0 12px;
+  }
+  .touch .sheet {
+    gap: 18px;
+    padding: 12px;
+  }
+  .touch #map-view {
+    height: calc(100vh - 46px - var(--top) - var(--bottom));
+    height: calc(100dvh - 46px - var(--top) - var(--bottom));
+  }
+  .touch .legend h2 {
+    display: none;
+  }
+  .touch #map-about {
+    min-height: 1.4em;
+    margin: 2px 0 10px;
+  }
+  .touch .legend {
+    width: min(300px, 40vw);
+    height: calc(100vh - 46px - var(--top) - var(--bottom));
+    height: calc(100dvh - 46px - var(--top) - var(--bottom));
+    overflow-y: auto;
+  }
+}
+
+
+/* Go and Close stay in reach while the list scrolls. */
+.touch .legend #map-close {
+  position: sticky;
+  bottom: 0;
+  min-height: 46px;
+  background: #0c1114;
+}
+
+.touch .legend #map-go {
+  flex: none;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-height: 46px;
+}
+
+/* A phone held upright. */
+@media (max-width: 1000px) and (orientation: portrait) {
+  .touch:not(.dressing) #prompt {
+    background: linear-gradient(180deg, rgb(12 17 20 / 0.5), rgb(12 17 20 / 0.82) 45%);
+  }
+  .touch .sheet {
+    width: 100%;
+    max-height: calc(100vh - 20px - var(--top) - var(--bottom));
+    max-height: calc(100dvh - 20px - var(--top) - var(--bottom));
+    gap: 14px;
+    padding: 12px;
+  }
+  .touch #map-view {
+    flex: none;
+    align-self: center;
+    width: auto;
+    max-width: 100%;
+    height: min(54vh, 126vw);
+    height: min(54dvh, 126vw);
+  }
+  .touch .legend {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: none;
+    gap: 0;
+  }
+  .touch #map-about {
+    min-height: 0;
+    margin: 4px 0 10px;
+  }
+  .touch .legend h2 {
+    display: none;
+  }
+  .touch.dressing #wardrobe {
+    max-height: 50vh;
+    max-height: 50dvh;
   }
 }
 
@@ -745,8 +1338,10 @@ legend {
   border-radius: 6px 0 0 6px;
 }
 
-#tuning-tab:hover {
-  background: rgb(12 17 20 / 0.9);
+@media (hover: hover) {
+  #tuning-tab:hover {
+    background: rgb(12 17 20 / 0.9);
+  }
 }
 
 .playing #tuning:not(.open) #tuning-tab {
@@ -842,8 +1437,10 @@ legend {
   border-radius: 5px;
 }
 
-.plain:hover {
-  background: rgb(255 255 255 / 0.2);
+@media (hover: hover) {
+  .plain:hover {
+    background: rgb(255 255 255 / 0.2);
+  }
 }
 
 .stats {

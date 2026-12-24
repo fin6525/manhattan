@@ -1,3 +1,4 @@
+import { onTouching, touching } from '../device';
 import { PlayerController } from '../player/PlayerController';
 
 const el = <T extends HTMLElement>(id: string): T => {
@@ -6,7 +7,10 @@ const el = <T extends HTMLElement>(id: string): T => {
   return node as T;
 };
 
-export type Prompt = 'start' | 'paused' | 'none';
+/** The keys that the hints name, as key codes. */
+const CODES: Record<string, string> = { E: 'KeyE', Q: 'KeyQ', R: 'KeyR', X: 'KeyX' };
+
+export type Prompt = 'start' | 'paused' | 'lost' | 'none';
 
 /** Speed, height and state in the corner, and the click-to-play prompt. */
 export class Hud {
@@ -25,22 +29,25 @@ export class Hud {
   private readonly muted = el('muted');
   private readonly hint = el('hint');
   private hinted = '';
+  private dead = false;
   private shown = 0;
   private last = '';
 
   constructor() {
-    this.play.addEventListener('click', () => this.onPlay());
+    this.play.addEventListener('click', () => (this.dead ? location.reload() : this.onPlay()));
     this.prompt.addEventListener('click', (e) => {
-      if (e.target === this.prompt && !document.body.classList.contains('dressing')) this.onPlay();
+      if (e.target === this.prompt && !this.dead && !touching() && !document.body.classList.contains('dressing')) this.onPlay();
     });
     el('dress').addEventListener('click', () => this.onDress());
     this.map.addEventListener('click', () => this.onMap());
+    onTouching(() => (this.hinted = '?'));
   }
 
   setPrompt(prompt: Prompt, note = ''): void {
     this.prompt.hidden = prompt === 'none';
     document.body.classList.toggle('playing', prompt === 'none');
-    this.play.textContent = prompt === 'paused' ? 'Carry on' : 'Play';
+    this.dead = prompt === 'lost';
+    this.play.textContent = this.dead ? 'Reload' : prompt === 'paused' ? 'Carry on' : 'Play';
     this.note.textContent = note;
     this.map.hidden = prompt !== 'paused';
     if (prompt !== 'start') document.body.classList.add('started');
@@ -60,12 +67,20 @@ export class Hud {
 
   /** What E and Q would do right now: pairs of a key and a few words. */
   setHints(hints: readonly (readonly [key: string, words: string])[]): void {
+    // On a touch screen each one is a button, and the steering has buttons already.
+    const touch = touching();
+    if (touch) hints = hints.filter(([key]) => CODES[key]);
     const line = hints.map((h) => h.join(' ')).join('|');
     if (line === this.hinted) return;
     this.hinted = line;
     this.hint.replaceChildren(
       ...hints.map(([key, words]) => {
-        const item = document.createElement('span');
+        const item = document.createElement(touch ? 'button' : 'span');
+        if (touch) {
+          item.dataset.key = CODES[key];
+          item.textContent = words;
+          return item;
+        }
         const cap = document.createElement('kbd');
         cap.textContent = key;
         item.append(cap, ` ${words}`);

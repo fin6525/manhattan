@@ -163,7 +163,9 @@ export class ChaseCamera {
     // A wider view as you speed up is most of the sensation of speed.
     this.kick = Math.max(0, this.kick - dt * 2.6);
     const wide = 25 * smoothstep(speed, 13, MOVE.diveTerminalSpeed * 0.78) + 7 * this.kick;
-    const fov = Math.min(118, tuning.fov + wide);
+    // Held upright, a phone would show a slit: open up until the sides are wide enough.
+    const upright = (2 * Math.atan(0.47 / camera.aspect) * 180) / Math.PI;
+    const fov = Math.min(118, Math.max(tuning.fov, Math.min(92, upright)) + wide);
     camera.fov = lerp(camera.fov, fov, damp(5, dt));
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();

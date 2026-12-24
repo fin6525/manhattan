@@ -1,9 +1,14 @@
+import { touching } from '../device';
+import { clamp } from '../physics/math';
 import { PlayerInput } from './PlayerController';
 
 /** Keys the game uses, so the page never scrolls or shifts focus instead. */
 const GAME_KEYS = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'KeyT', 'KeyM', 'KeyN', 'KeyE', 'KeyQ', 'KeyH', 'KeyX', 'ShiftLeft', 'ShiftRight', 'Tab']);
 
-/** Keyboard and mouse. Codes, not letters, so any keyboard layout works. */
+/**
+ * Keyboard and mouse. Codes, not letters, so any keyboard layout works. The
+ * on-screen controls press the same keys through `press`, `stick` and `turn`.
+ */
 export class Input {
   /** Mouse is captured. */
   locked = false;
@@ -20,6 +25,9 @@ export class Input {
   onPull: () => void = () => {};
   /** Esc, when there was no captured mouse for the browser to let go of. */
   onEscape: () => void = () => {};
+
+  /** The on-screen stick, -1..1: right and forward. */
+  readonly stick = { x: 0, y: 0 };
 
   /** True while a menu has the keyboard. */
   menus: () => boolean = () => false;
@@ -63,6 +71,8 @@ export class Input {
 
   /** Asks the browser to capture the mouse. Must come from a click or a key. */
   async capture(): Promise<boolean> {
+    // Phones and tablets have no pointer to capture.
+    if (touching() || !this.canvas.requestPointerLock) return false;
     this.wantsLock = true;
     for (let attempt = 0; attempt < 2 && this.wantsLock; attempt++) {
       try {
@@ -93,20 +103,32 @@ export class Input {
     }
     if (GAME_KEYS.has(e.code)) e.preventDefault();
     if (e.repeat) return;
-    if (pressed) this.down.add(e.code);
-    else this.down.delete(e.code);
-    if (e.code === 'Space') this.webEdges.push(pressed);
-    if (pressed && e.code === 'KeyR') this.onReset();
-    if (pressed && e.code === 'KeyT') this.onTune();
-    if (pressed && e.code === 'KeyM') this.onMap();
-    if (pressed && e.code === 'KeyN') this.onMute();
-    if (pressed && e.code === 'KeyE') this.onUse();
-    if (pressed && e.code === 'KeyQ') this.onPull();
-    if (pressed && e.code === 'KeyX') this.onQuit();
-    if (pressed && e.code === 'Escape' && !this.locked) this.onEscape();
+    this.press(e.code, pressed);
   }
 
-  /** A key let go while a menu was up still counts. */
+  /** A key goes down or up, on a keyboard or on the screen. */
+  press(code: string, pressed: boolean): void {
+    if (!pressed) return this.lift(code);
+    if (this.down.has(code)) return;
+    this.down.add(code);
+    if (code === 'Space') this.webEdges.push(true);
+    if (code === 'KeyR') this.onReset();
+    if (code === 'KeyT') this.onTune();
+    if (code === 'KeyM') this.onMap();
+    if (code === 'KeyN') this.onMute();
+    if (code === 'KeyE') this.onUse();
+    if (code === 'KeyQ') this.onPull();
+    if (code === 'KeyX') this.onQuit();
+    if (code === 'Escape' && !this.locked) this.onEscape();
+  }
+
+  /** Turns the view, in pixels of mouse travel. */
+  turn(dx: number, dy: number): void {
+    this.dx += dx;
+    this.dy += dy;
+  }
+
+  /** Also for a key let go while a menu was up. */
   private lift(code: string): void {
     if (this.down.delete(code) && code === 'Space') this.webEdges.push(false);
   }
@@ -114,6 +136,7 @@ export class Input {
   private releaseAll(): void {
     if (this.down.has('Space')) this.webEdges.push(false);
     this.down.clear();
+    this.stick.x = this.stick.y = 0;
     this.dragging = false;
   }
 
@@ -137,8 +160,8 @@ export class Input {
   /** Fills `out` for one physics step. */
   sample(out: PlayerInput): void {
     const on = (code: string) => (this.down.has(code) ? 1 : 0);
-    out.moveX = on('KeyD') - on('KeyA');
-    out.moveY = on('KeyW') - on('KeyS');
+    out.moveX = clamp(on('KeyD') - on('KeyA') + this.stick.x, -1, 1);
+    out.moveY = clamp(on('KeyW') - on('KeyS') + this.stick.y, -1, 1);
     out.dive = this.down.has('ShiftLeft') || this.down.has('ShiftRight');
     out.webPressed = out.webReleased = false;
     if (this.webEdges.length) {

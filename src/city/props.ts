@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { cityLit, ShadeMaps } from './atmosphere';
 import { CHUNK, chunkOf } from './buildings';
+import { PHONE } from '../device';
 import { KINDS, kindOf, paintOf } from '../cars/kinds';
 import { farCar, streetCar } from '../cars/model';
 import { CityPlan, GRID, Spot, WATER_TOWER } from './layout';
@@ -223,7 +224,7 @@ export interface Props {
 }
 
 /** How far away cars are drawn in full. */
-const NEAR_CAR = 62;
+const NEAR_CAR = PHONE ? 46 : 62;
 /** Most cars of one kind drawn in full at once. */
 const POOL = 110;
 
@@ -351,6 +352,8 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
     opts: { colour?: (s: Spot) => number; stretch?: number; simple?: THREE.BufferGeometry; farRange?: number; drawn?: (s: Spot, mesh: THREE.InstancedMesh, i: number) => void } = {},
   ) => {
     const { colour, stretch = 0, simple, farRange = 0 } = opts;
+    // On a phone nobody can see the full version from as far away.
+    if (PHONE && range < 500) range *= 0.7;
     instances(spots, geometry, finish(kind, 0, range), range > 500 ? CHUNK : FINE, 0, range, colour, stretch, opts.drawn);
     if (simple) instances(spots, simple, finish(kind === 'leaves' ? 'matte' : kind, range, farRange), CHUNK, range, farRange, colour, stretch, opts.drawn);
   };

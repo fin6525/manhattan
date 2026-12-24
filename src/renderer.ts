@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { PHONE } from './device';
 
-/** Retina screens have 2 pixels per point; with antialiasing, 1.5 looks the same moving. */
-const MAX_PIXEL_RATIO = 1.5;
+/** Retina screens have 2 pixels per point; with antialiasing, 1.5 looks the same moving. Phones have 3, on a small screen. */
+const MAX_PIXEL_RATIO = PHONE ? 2 : 1.5;
 const MIN_SCALE = 0.55;
 
 /**
@@ -28,7 +29,8 @@ export class Renderer {
     this.gl.shadowMap.enabled = true;
     this.gl.shadowMap.type = THREE.PCFShadowMap;
     this.gl.info.autoReset = false;
-    window.addEventListener('resize', () => this.resize());
+    // Not the window's resize event: Safari on iPhone sends that before it has turned the page.
+    new ResizeObserver(() => this.resize()).observe(canvas);
   }
 
   get height(): number {
@@ -41,9 +43,11 @@ export class Renderer {
   }
 
   resize(): void {
+    const { clientWidth: w, clientHeight: h } = this.gl.domElement;
+    if (!w || !h) return;
     this.gl.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO) * this.scale);
-    this.gl.setSize(window.innerWidth, window.innerHeight, false);
-    this.onResize(window.innerWidth, window.innerHeight);
+    this.gl.setSize(w, h, false);
+    this.onResize(w, h);
   }
 
   /** Call with the real time between frames while playing. */

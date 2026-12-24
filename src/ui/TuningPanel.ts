@@ -20,13 +20,13 @@ const SLIDERS: Slider[] = [
   { key: 'fov', label: 'Field of view', min: 45, max: 95, step: 1, show: (v) => `${v.toFixed(0)}°` },
   { key: 'releasePop', label: 'Release pop', min: 0, max: 2.5, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
   { key: 'volume', label: 'Sound volume', min: 0, max: 1, step: 0.05, show: (v) => (v === 0 ? 'Off' : `${Math.round(v * 100)}%`) },
-  { key: 'mouseSensitivity', label: 'Mouse speed', min: 0.0005, max: 0.006, step: 0.0001, show: (v) => (v * 1000).toFixed(1) },
+  { key: 'mouseSensitivity', label: 'Look speed', min: 0.0005, max: 0.006, step: 0.0001, show: (v) => (v * 1000).toFixed(1) },
 ];
 
 const FLAGS: { key: FlagKey; label: string }[] = [
   { key: 'autoRelease', label: 'Webs let go by themselves' },
-  { key: 'autoChain', label: 'Holding Space fires the next web' },
-  { key: 'invertY', label: 'Invert mouse up and down' },
+  { key: 'autoChain', label: 'Holding Space or Swing fires the next web' },
+  { key: 'invertY', label: 'Invert looking up and down' },
 ];
 
 /** The drawer on the right: live sliders, plus a debug view and frame stats. */
@@ -69,7 +69,9 @@ export class TuningPanel {
   setOpen(open: boolean): void {
     this.open = open;
     this.root.classList.toggle('open', open);
+    document.body.classList.toggle('tuned', open);
     this.tab.setAttribute('aria-expanded', String(open));
+    this.tab.textContent = open ? 'Close' : 'Tuning';
     this.body.toggleAttribute('inert', !open);
   }
 

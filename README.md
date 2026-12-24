@@ -2,7 +2,7 @@
 
 **Play it now: <https://fin6525.github.io/manhattan/>** (you need a keyboard, and a mouse or trackpad)
 
-An original open-city game for the browser. Wake up in your own apartment on the 32nd floor, walk out onto the terrace and jump. Swing between buildings on real rope physics, climb them by hand, take any car for a drive, crash it, or throw a web at one and pull it up to your roof. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
+An original open-city game for the browser. Wake up in your own apartment on the 32nd floor, walk out onto the terrace and jump. Swing between buildings on real rope physics, climb them by hand, take any car for a drive, crash it, or throw a web at one and pull it up to your roof. Then race the clock: six new challenges wait around the city every time you load the game. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
 
 ## Run it on your own computer
 
@@ -32,10 +32,11 @@ Use your normal browser, not VS Code's built-in preview, because the preview can
 | **W A S D** | Run, climb and steer. You start at a walk and build up to a run. In a swing, W drives forward and S pulls in for height. |
 | **Shift** | Sprint on the ground, dive in the air. A dive curves towards where you look. In a swing, lets out rope for a deeper arc. |
 | **Mouse** | Look and aim. The arrow keys work too, for playing on a trackpad. |
-| **E** | Get in or out of the car next to you, change clothes at the wardrobe, take the lift at your front door or at the street door. The bottom of the screen says what it would do. |
+| **E** | Get in or out of the car next to you, change clothes at the wardrobe, take the lift at your front door or at the street door. Start a challenge. The bottom of the screen says what it would do. |
 | **Q** or click | Throw a web at the car in the orange brackets. It comes to you, up the side of a building if need be. Press again to let go. |
 | **M** | Map. Click a spot, or pick a place from the list, to go there. The game waits while it is open. |
-| **R** | Go home |
+| **R** | Go home. In a challenge: back to the last ring |
+| **X** | Give up a challenge |
 | **N** | Sound on or off. The volume is in the tuning drawer. |
 | **T** | Tuning drawer. The city keeps running while you drag the sliders; click the city to take control again. |
 | **Esc** | Pause and free the mouse |
@@ -51,6 +52,14 @@ Use your normal browser, not VS Code's built-in preview, because the preview can
 | Van | 6.2 s | 83 mph | Heaviest: wins most arguments |
 
 **Home:** you start in the apartment, and R or **Home** on the map takes you back. Walk in and out through the terrace doors, or use the lift: the street door is under the canopy at the south end of the park. A green house marks it on the maps, and an orange square marks the last car you drove.
+
+**Challenges:** six each time, three on webs (blue beams, on rooftops) and three by car (violet beams, on side streets). Each three are a **time trial** to one far-off finish by any route, a **ring run** across part of the city, and a **loop** round a few blocks.
+
+- Walk or drive into the beam and press E. On foot at a car start you are lent a car. The map lists what is left; click one to go to its start.
+- Go through the hoops in order. Orange is next, the faint one comes after it, and the chequered one is the finish. The arrow in the corner points the way.
+- Missed one, stuck or in the river? R puts you back at the last ring while the clock runs on.
+- Finish within the bronze time and the challenge is gone. Slower than that, and E lets you try again.
+- Nothing is saved. Reload the page for six new ones, in new places.
 
 **Climbing:** run or swing into a wall. Speed carries you up it, then you climb with hands and feet. W goes where you look, A and D go sideways, S goes down, no keys hangs on. Space jumps off, Shift lets go. At the top you pull yourself over.
 
@@ -94,6 +103,10 @@ src/
     FleetView.ts         drawing loose cars and denting them
     poles.ts             lamp posts and traffic lights that topple
     effects.ts           smoke, sparks, broken glass, tyre marks
+  challenges/
+    courses.ts           draws up six new courses: routes, rings, medal times
+    Challenges.ts        the rules: countdown, rings in order, medals
+    RingView.ts          hoops, arrows and the beams at the starts
   city/
     layout.ts            the plan: blocks, lots, heights, setbacks, street furniture
     buildings.ts         plan to merged geometry, in chunks
@@ -109,12 +122,13 @@ src/
   ui/
     MapView.ts           the mini-map, the big map and teleporting
     Wardrobe.ts          the clothes menu
+    RaceHud.ts           the timer, medals and big words
     Hud.ts  Reticle.ts  CarMarker.ts  TuningPanel.ts  DebugView.ts
 .github/workflows/
   deploy.yml             builds and publishes the website
 ```
 
-`physics/`, `PlayerController.ts`, `Vehicle.ts` and `Fleet.ts` know nothing about graphics, so they can be changed or tested on their own.
+`physics/`, `PlayerController.ts`, `Vehicle.ts`, `Fleet.ts`, `courses.ts` and `Challenges.ts` know nothing about graphics, so they can be changed or tested on their own.
 
 ## How the body moves
 
@@ -168,6 +182,7 @@ Tick **Show web search and rope** in the drawer to watch it: dots are the offers
 - **Automatic webs:** tick **Webs let go by themselves** in the drawer to have a held web release at the top of each swing and roll into the next.
 - **Your home:** move furniture in `src/city/home.ts` (what you bump into) and `src/city/furniture.ts` (what you see). Lamps are in `home.ts` too, and the light follows them.
 - **Your garage:** weight, power and grip of each car are in `src/cars/kinds.ts`.
+- **Challenges:** lengths, ring sizes (`RADIUS`) and medal times (`timesFor`) are in `src/challenges/courses.ts`.
 - **More clothes:** add a name to `CHOICES` in `src/player/outfit.ts` and its shape to `src/player/body.ts`. The menu picks it up by itself.
 - **A different city:** change `CITY_SEED` in `src/city/City.ts`. The starting tower and the first few corners stay put; those are placed by hand (`OPENING` in `layout.ts`) so the first swing always works.
 - **Light:** `SUN_SLOPE` (sun height) and the colours in `citySky()` are at the top of `src/city/atmosphere.ts`.

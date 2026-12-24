@@ -165,6 +165,20 @@ export class PlayerController {
     this.events.push({ type: 'respawn' });
   }
 
+  /** Puts the player in mid-air, already moving. */
+  launch(x: number, y: number, z: number, yaw: number, speed: number): void {
+    const { x: sx, y: sy, z: sz } = this.spawn;
+    this.respawn(x, y, z, yaw);
+    // The river still sends you to the last place you stood.
+    this.spawn.set(sx, sy, sz);
+    this.pos.set(x, y, z);
+    this.prev.copy(this.pos);
+    this.indoors = false;
+    this.vel.copy(this.heading).multiplyScalar(speed);
+    this.airTime = 0;
+    this.setState('AIR');
+  }
+
   /** Height of whatever is on top at a spot, or null over the river. */
   surfaceAt(x: number, z: number): number | null {
     return this.world.isLand(x, z) ? this.world.groundAt(x, z, 2000) : null;

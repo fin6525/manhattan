@@ -3,7 +3,7 @@ import { CityPlan, Spot } from '../city/layout';
 import { Obstacle, Traffic } from '../city/traffic';
 import { ColliderWorld, LooseBodies, SMALL, makeRayHit } from '../physics/colliders';
 import { angleDelta, clamp, rightOf, smoothstep, yawForward } from '../physics/math';
-import { SHAPES, kindOf, paintOf } from './kinds';
+import { Kind, SHAPES, kindOf, paintOf } from './kinds';
 import { Poles } from './poles';
 import { CAR_GRAVITY, Vehicle } from './Vehicle';
 
@@ -283,6 +283,26 @@ export class Fleet implements LooseBodies {
     item.car.wake();
     this.mine = this.kept = item;
     return item;
+  }
+
+  /** A car of this kind from somewhere out of sight, put down here to be driven. */
+  lend(kind: Kind, x: number, z: number, yaw: number): Loose {
+    let best = -1;
+    let far = 0;
+    this.plan.cars.forEach((s, i) => {
+      const d = Math.hypot(s.x - x, s.z - z);
+      if (this.parkedGone[i] || d <= far || kindOf(s) !== kind) return;
+      [best, far] = [i, d];
+    });
+    const item = this.enter({ from: 'parked', i: best });
+    this.put(item, x, z, yaw);
+    return item;
+  }
+
+  /** Puts a loose car down somewhere else, on its wheels, and clears wrecks out of its way. */
+  put(item: Loose, x: number, z: number, yaw: number, speed = 0): void {
+    item.car.place(x, 0, z, yaw, Math.sin(yaw) * speed, Math.cos(yaw) * speed);
+    for (const l of [...this.loose]) if (l !== item && Math.hypot(l.car.pos.x - x, l.car.pos.z - z) < 9) this.remove(l);
   }
 
   /** Steps out: finds a clear spot beside the car and leaves it rolling. */

@@ -35,7 +35,7 @@ export interface Engine {
 /** Top speed of each gear, in m/s. */
 const GEARS = [9, 16, 25, 36, 52, 70];
 
-export type Cue = 'web' | 'release' | 'zip' | 'land' | 'bump' | 'door' | 'start' | 'lift';
+export type Cue = 'web' | 'release' | 'zip' | 'land' | 'bump' | 'door' | 'start' | 'lift' | 'tick' | 'go' | 'ring' | 'won' | 'lost';
 
 const VOICES = 5;
 /** Seconds between updates. */
@@ -659,6 +659,20 @@ export class CityAudio {
         this.note('sine', f, s.node, s.start, s.end);
         this.note('sine', f * 2.01, this.gain(0.25, s.node), s.start, s.end);
       }
+    } else if (kind === 'tick' || kind === 'go') {
+      const s = this.shape(0.2, 0.004, kind === 'go' ? 0.3 : 0.07, 0.2, this.dry, 0, 0);
+      const f = kind === 'go' ? 988 : 494;
+      this.note('triangle', f, s.node, s.start, s.end);
+      this.note('sine', f * 2, this.gain(0.3, s.node), s.start, s.end);
+    } else if (kind === 'ring' || kind === 'won' || kind === 'lost') {
+      // A rising pair for a ring, a run up the chord for a win, two falling notes for a loss.
+      const tune = kind === 'ring' ? [784, 1175] : kind === 'won' ? [523, 659, 784, 1047, 1319] : [392, 311];
+      tune.forEach((f, i) => {
+        const long = kind === 'ring' ? 0.32 : i === tune.length - 1 ? 1.1 : 0.4;
+        const s = this.shape(kind === 'ring' ? 0.17 : 0.19, 0.004, 0.03, long, kind === 'ring' ? this.dry : this.room, i * (kind === 'ring' ? 0.07 : kind === 'won' ? 0.12 : 0.24), 0);
+        this.note('triangle', f, s.node, s.start, s.end);
+        this.note('sine', f * 2.005, this.gain(0.28, s.node), s.start, s.end);
+      });
     } else if (kind === 'release') {
       const s = this.shape(0.1 + 0.16 * force, 0.03, 0.02, 0.24, this.dry, 0, 0);
       const f = this.filter('bandpass', 500, 0.9, s.node);

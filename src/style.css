@@ -144,6 +144,153 @@ body:not(.playing) #hint {
   display: none;
 }
 
+/* ---- challenges ---- */
+
+#race {
+  position: fixed;
+  top: 24px;
+  left: 28px;
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 0 18px 14px;
+  background: linear-gradient(transparent 16px, var(--glass) 16px);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+#race-name {
+  padding: 8px 14px 7px;
+  margin-left: -6px;
+  font-size: 16px;
+}
+
+#race-time {
+  display: none;
+  font-size: 46px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  margin-top: 5px;
+}
+
+.racing #race-time,
+.racing #race-way {
+  display: flex;
+}
+
+#race-ring {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+#race-ring.warn {
+  color: #ffb02e;
+  font-weight: 700;
+}
+
+#race-medals {
+  display: flex;
+  gap: 14px;
+  padding: 0;
+  font-size: 13px;
+  list-style: none;
+  color: var(--soft);
+}
+
+#race-medals .gone {
+  text-decoration: line-through;
+  opacity: 0.45;
+}
+
+#race-medals i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--metal);
+}
+
+[data-medal="gold"],
+[data-look="gold"] {
+  --metal: #ffcb45;
+}
+
+[data-medal="silver"],
+[data-look="silver"] {
+  --metal: #d5dde2;
+}
+
+[data-medal="bronze"],
+[data-look="bronze"] {
+  --metal: #e0965a;
+}
+
+#race-way {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+#race-way[hidden] {
+  display: none !important;
+}
+
+#race-arrow {
+  width: 24px;
+  height: 24px;
+  fill: #ffb02e;
+}
+
+#banner {
+  position: fixed;
+  top: 34%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+  text-shadow: 0 2px 22px rgb(0 0 0 / 0.6), 0 0 3px rgb(0 0 0 / 0.55);
+  pointer-events: none;
+}
+
+#banner-big {
+  font-size: clamp(56px, 10vw, 112px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--metal, #ffffff);
+  animation: pop 0.28s ease-out;
+}
+
+#banner-small {
+  margin-top: 12px;
+  font-size: 21px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+[data-look="lost"] #banner-big {
+  font-size: clamp(40px, 7vw, 76px);
+}
+
+@keyframes pop {
+  from {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}
+
+body:not(.playing) :is(#race, #banner) {
+  display: none;
+}
+
 kbd {
   display: inline-block;
   min-width: 24px;
@@ -475,14 +622,58 @@ legend {
   color: var(--soft);
 }
 
-#map-places {
+#map-left {
+  margin: 20px 0 4px;
+  font-size: 16px;
+  line-height: 1.35;
+}
+
+#map-courses {
+  margin-bottom: 18px;
+}
+
+#map-courses button::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 9px;
+  border-radius: 50%;
+  background: var(--tint);
+}
+
+#map-courses span {
+  float: right;
+  color: var(--soft);
+}
+
+@media (max-height: 900px) {
+  .legend :is(#map-places, #map-courses) button {
+    padding: 3.5px 0;
+    font-size: 15px;
+  }
+  .legend #map-about {
+    margin: 6px 0 8px;
+  }
+  #map-left {
+    margin-top: 12px;
+  }
+  #map-courses {
+    margin-bottom: 12px;
+  }
+  .legend #map-close {
+    padding-block: 7px;
+  }
+}
+
+:is(#map-places, #map-courses) {
   padding: 0;
   list-style: none;
 }
 
-#map-places button {
+:is(#map-places, #map-courses) button {
   width: 100%;
-  padding: 9px 0;
+  padding: 7px 0;
   font-size: 16px;
   text-align: left;
   background: none;
@@ -490,7 +681,7 @@ legend {
   border-bottom: 1px solid var(--line);
 }
 
-#map-places button:hover {
+:is(#map-places, #map-courses) button:hover {
   text-decoration: underline;
   text-underline-offset: 4px;
 }
@@ -686,5 +877,8 @@ legend {
   #blink,
   #minimap {
     transition: none;
+  }
+  #banner-big {
+    animation: none;
   }
 }

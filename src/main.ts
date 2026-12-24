@@ -3,6 +3,9 @@ import { CityAudio, Listener } from './audio/CityAudio';
 import { ChaseCamera } from './camera/ChaseCamera';
 import { CarRef, Puller } from './cars/Fleet';
 import { KINDS } from './cars/kinds';
+import { Challenges } from './challenges/Challenges';
+import { RingView } from './challenges/RingView';
+import type { Course } from './challenges/courses';
 import { City } from './city/City';
 import { CLOSET, FRONT_DOOR, HOME, STAGE, STREET_DOOR, inside } from './city/home';
 import { BODY, FIXED_DT, tuning } from './config';
@@ -17,6 +20,7 @@ import { CarMarker } from './ui/CarMarker';
 import { DebugView } from './ui/DebugView';
 import { Hud } from './ui/Hud';
 import { MapView } from './ui/MapView';
+import { RaceHud, clock } from './ui/RaceHud';
 import { Reticle } from './ui/Reticle';
 import { TuningPanel } from './ui/TuningPanel';
 import { Wardrobe } from './ui/Wardrobe';
@@ -41,6 +45,16 @@ class Game {
   private readonly panel = new TuningPanel();
   private readonly input: Input;
   private readonly map: MapView;
+  /** New ones every time the page loads; what is won is not remembered. */
+  readonly challenges: Challenges;
+  private readonly rings: RingView;
+  private readonly race = new RaceHud();
+  /** The start marker underfoot. */
+  private start: Course | null = null;
+  /** The player is being put back by a challenge, not by the river. */
+  private placing = false;
+  private held = false;
+  private readonly carWas = new THREE.Vector3();
   private readonly wardrobe: Wardrobe;
   private readonly framing = { height: 0.95, distance: 4.3, turn: 0 };
   private readonly keys: PlayerInput = { moveX: 0, moveY: 0, web: false, webPressed: false, webReleased: false, dive: false, yaw: 0, pitch: 0 };
@@ -92,9 +106,11 @@ class Game {
     this.camera = new ChaseCamera(this.city.colliders);
     this.avatar = new Avatar(this.city.shade, this.outfit);
     this.input = new Input(canvas);
-    this.map = new MapView(this.city.plan);
+    this.challenges = new Challenges(this.city.plan, Math.floor(Math.random() * 2 ** 31));
+    this.rings = new RingView(this.challenges);
+    this.map = new MapView(this.city.plan, this.challenges);
     this.wardrobe = new Wardrobe(this.outfit);
-    this.scene.add(this.avatar.object, this.avatar.scarf.mesh, this.webs.group, this.reticle.group, this.marker.group, this.debug.group);
+    this.scene.add(this.avatar.object, this.avatar.scarf.mesh, this.webs.group, this.reticle.group, this.marker.group, this.rings.group, this.debug.group);
 
     renderer.onResize = (w, h) => {
       this.camera.camera.aspect = w / h;
@@ -116,6 +132,7 @@ class Game {
     this.map.heightAt = (x, z) => this.player.surfaceAt(x, z);
     this.map.onGo = (x, z) => this.go(x, z);
     this.map.onHome = () => this.goHome();
+    this.map.onCourse = (course) => this.goTo(course);
     hud.onMap = () => this.toggleMap(true);
     hud.onDress = () => this.toggleWardrobe(true);
     this.wardrobe.onClose = () => this.toggleWardrobe(false);
@@ -123,7 +140,8 @@ class Game {
       this.avatar.wear(outfit);
       saveOutfit(outfit);
     };
-    this.input.onReset = () => this.running && this.reset();
+    this.input.onReset = () => this.running && (this.challenges.busy ? this.backToRing() : this.reset());
+    this.input.onQuit = () => this.running && this.challenges.quit();
     this.input.onUse = () => this.running && this.pressUse();
     this.input.onPull = () => this.running && this.pull();
     this.input.onMute = () => {
@@ -206,10 +224,20 @@ class Game {
   /** Puts the player down somewhere else. False if there is only water. */
   private go(x: number, z: number): boolean {
     if (this.player.surfaceAt(x, z) === null) return false;
+    this.dropChallenge();
     this.leaveCar(false);
     this.player.teleport(x, z, this.camera.yaw);
     this.backToGame();
     return true;
+  }
+
+  /** To the start of a challenge, ready to press E. */
+  private goTo(course: Course): void {
+    this.dropChallenge();
+    this.leaveCar(false);
+    const { x, y, z, yaw } = course.start;
+    this.player.respawn(x, y, z, yaw);
+    this.backToGame();
   }
 
   private goHome(): void {
@@ -222,6 +250,97 @@ class Game {
     else {
       this.resume();
       if (!this.panel.open) void this.input.capture();
+    }
+  }
+
+  // --- challenges -------------------------------------------------------------
+
+  private begin(course: Course): void {
+    const { player, challenges } = this;
+    const { fleet } = this.city;
+    if (fleet.towing) fleet.drop();
+    const { x, y, z, yaw } = course.start;
+    if (course.mode === 'car') this.seat(course, x, z, yaw, 0);
+    else {
+      this.leaveCar(false);
+      this.placing = true;
+      player.respawn(x, y, z, yaw);
+    }
+    this.camera.yaw = yaw;
+    this.race.hush();
+    challenges.begin(course);
+  }
+
+  /** Puts the player at the wheel here: of the car they are in, or of a lent one. */
+  private seat(course: Course, x: number, z: number, yaw: number, speed: number): void {
+    const { player, camera } = this;
+    const { fleet } = this.city;
+    if (!fleet.mine) {
+      fleet.lend(course.lend, x, z, yaw);
+      player.sit();
+      this.boarding = 1;
+      this.sound?.city.cue('start');
+    }
+    const mine = fleet.mine!;
+    fleet.put(mine, x, z, yaw, speed);
+    const [sx, sy, sz] = mine.car.shape.seat;
+    player.ride(mine.car.toWorld(sx, sy, sz, this.tmp), mine.car.vel, mine.car.turn, 0);
+    player.prev.copy(player.pos);
+    this.seated = 1;
+    camera.snap(player.pos, yaw);
+    this.cover();
+  }
+
+  /** Missed a ring, or in the river: on from the last one. The clock does not wait. */
+  private backToRing(): void {
+    const { challenges, player, camera } = this;
+    const to = challenges.back;
+    if (!to) return;
+    if (challenges.current!.mode === 'car') return this.seat(challenges.current!, to.x, to.z, to.yaw, challenges.next ? 9 : 0);
+    this.leaveCar(false);
+    this.placing = true;
+    if (to.flying) player.launch(to.x, to.y, to.z, to.yaw, 17);
+    else player.respawn(to.x, to.y, to.z, to.yaw);
+    camera.yaw = to.yaw;
+  }
+
+  /** Gone somewhere else: the challenge is off, and nobody asks about it. */
+  private dropChallenge(): void {
+    this.challenges.quit();
+    this.challenges.again = null;
+    this.challenges.events.length = 0;
+    this.race.hush();
+  }
+
+  /** One physics step of the rules, after everything has moved. */
+  private raceStep(): void {
+    const { challenges, player } = this;
+    const { mine } = this.city.fleet;
+    if (mine) challenges.step(FIXED_DT, this.carWas, mine.car.pos, true);
+    else challenges.step(FIXED_DT, player.prev, player.pos, false);
+    if (mine) this.carWas.copy(mine.car.pos);
+  }
+
+  private reactToRace(e: Challenges['events'][number]): void {
+    const { race, rings, challenges } = this;
+    const sound = this.sound?.city;
+    if (e.type === 'tick') {
+      race.say(String(e.left), '', 'count', 1.1);
+      sound?.cue('tick');
+    } else if (e.type === 'go') {
+      race.say('Go', '', 'count', 0.8);
+      sound?.cue('go');
+    } else if (e.type === 'ring') {
+      rings.pass(e.ring, e.last);
+      if (!e.last) sound?.cue('ring');
+    } else if (e.type === 'won') {
+      const left = challenges.open.length;
+      const rest = left ? `${left} ${left === 1 ? 'challenge' : 'challenges'} left` : 'That was the last one. Reload the page for six new ones';
+      race.say({ gold: 'Gold', silver: 'Silver', bronze: 'Bronze' }[e.medal], `${e.course.name} in ${clock(e.time)}. ${rest}.`, e.medal, left ? 5 : 9);
+      sound?.cue('won');
+    } else {
+      race.say(e.why === 'time' ? 'Out of time' : 'Given up', 'Press E to try again.', 'lost', 5);
+      sound?.cue('lost');
     }
   }
 
@@ -244,13 +363,19 @@ class Game {
     const { pos } = player;
     this.use = null;
     this.aimed = null;
+    const { challenges } = this;
+    const mine = fleet.mine?.car;
+    this.start = mine ? challenges.startAt(mine.pos.x, mine.pos.y - mine.centre, mine.pos.z) : challenges.startAt(pos.x, player.altitude, pos.z);
+    const course = this.start ?? challenges.again;
+    const go: Use | null = course && !challenges.busy ? { words: this.start ? `Start ${course.name}` : 'Try again', act: () => this.begin(course) } : null;
     if (player.state === 'DRIVE') {
-      this.use = { words: 'Get out', act: () => this.leaveCar(true) };
+      this.use = go ?? { words: 'Get out', act: () => this.leaveCar(true) };
       return;
     }
     const near = (p: { x: number; z: number; reach: number }, y: number) => Math.hypot(pos.x - p.x, pos.z - p.z) < p.reach && Math.abs(player.altitude - y) < 1.2;
     const floor = HOME.floor;
-    if (near({ x: CLOSET.x, z: inside(CLOSET.d), reach: CLOSET.reach }, floor)) this.use = { words: 'Change clothes', act: () => this.dressAtHome() };
+    if (go) this.use = go;
+    else if (near({ x: CLOSET.x, z: inside(CLOSET.d), reach: CLOSET.reach }, floor)) this.use = { words: 'Change clothes', act: () => this.dressAtHome() };
     else if (near({ x: FRONT_DOOR.x, z: inside(FRONT_DOOR.d), reach: FRONT_DOOR.reach }, floor)) this.use = { words: 'Take the lift down', act: () => this.lift(false) };
     else if (near(STREET_DOOR, 0.15)) this.use = { words: 'Take the lift home', act: () => this.lift(true) };
     else if (player.state === 'GROUND' || player.state === 'AIR') {
@@ -294,6 +419,7 @@ class Game {
   }
 
   private lift(up: boolean): void {
+    this.dropChallenge();
     if (up) {
       const z = inside(FRONT_DOOR.d - 0.7);
       this.player.respawn(FRONT_DOOR.x, HOME.floor, z, FRONT_DOOR.yaw);
@@ -389,6 +515,7 @@ class Game {
 
   /** Back home, where every game begins. */
   reset(): void {
+    this.dropChallenge();
     this.leaveCar(false);
     const { x, y, z, yaw } = this.city.plan.home;
     this.player.respawn(x, y, z, yaw);
@@ -436,10 +563,12 @@ class Game {
       this.input.sample(this.keys);
       this.keys.yaw = camera.yaw;
       this.keys.pitch = camera.pitch;
+      this.holdStill();
       const wasGrounded = player.state === 'GROUND';
       this.driveStep();
       player.step(FIXED_DT, this.keys);
       if (wasGrounded && player.state === 'GROUND') this.smoothStep();
+      this.raceStep();
       for (const e of player.events) this.react(e);
       player.events.length = 0;
     }
@@ -460,6 +589,8 @@ class Game {
     if (this.running || !this.started) this.city.cars.update(dt, FIXED_DT - this.spare);
     for (const e of fleet.events) this.reactToCar(e);
     fleet.events.length = 0;
+    for (const e of this.challenges.events) this.reactToRace(e);
+    this.challenges.events.length = 0;
 
     if (this.wardrobe.open) this.showFigure(dt);
     else {
@@ -472,12 +603,29 @@ class Game {
     if (!this.running) this.reticle.group.visible = false;
     if (this.running) this.lookAround();
     this.showHints(dt);
+    this.rings.group.visible = !this.wardrobe.open;
+    this.rings.update(this.running ? dt : 0, camera.camera.position);
+    if (this.started) this.race.update(move, this.challenges, this.start, { x: this.at.x, y: this.at.y, z: this.at.z, yaw: camera.yaw });
     this.debug.update(this.panel.debug, player);
     this.city.update(dt, this.time, camera.camera.position, this.at);
     this.hud.update(dt, player);
     if (this.started) this.map.update(dt, { x: this.at.x, z: this.at.z, yaw: camera.yaw, car: fleet.mine ? null : fleet.lastDriven });
     if (this.running) this.listen(dt);
     this.panel.tick(dt, () => this.stats());
+  }
+
+  /** Nobody moves before the countdown is over. */
+  private holdStill(): void {
+    const { keys, challenges } = this;
+    if (challenges.phase === 'count') {
+      this.held = true;
+      keys.moveX = keys.moveY = 0;
+      keys.web = keys.webPressed = keys.webReleased = keys.dive = false;
+    } else if (this.held) {
+      this.held = false;
+      // Space held since before the start counts from now.
+      keys.webPressed = keys.web;
+    }
   }
 
   /** One physics step for the cars, and for whoever sits in one. */
@@ -489,7 +637,7 @@ class Game {
       const c = mine.car.controls;
       c.gas = keys.moveY;
       c.steer = -keys.moveX;
-      c.handbrake = keys.web;
+      c.handbrake = keys.web || this.challenges.phase === 'count';
     }
     if (fleet.loose.length) {
       this.shareWithFleet();
@@ -530,7 +678,10 @@ class Game {
       this.city.cars.splash(e.at);
       sound?.splash(1 / (1 + e.at.distanceTo(this.at) / 25));
       // Into the river with the car: back to dry land.
-      if (e.mine) this.player.stand(this.tmp.copy(e.at).setY(-6), this.tmp2.set(0, 0, 0));
+      if (e.mine) {
+        this.player.stand(this.tmp.copy(e.at).setY(-6), this.tmp2.set(0, 0, 0));
+        if (this.challenges.phase === 'go') this.backToRing();
+      }
     }
   }
 
@@ -541,10 +692,16 @@ class Game {
     this.marker.update(dt, target, this.camera.camera);
     if (!this.running) return hud.setHints([]);
     const hints: [string, string][] = [];
+    if (this.challenges.busy) {
+      const { phase, wrongWay, current, next } = this.challenges;
+      if (phase === 'go') hints.push(['R', wrongWay && current!.mode === 'car' ? 'Back in the car' : next ? 'Back to the last ring' : 'Back to the start']);
+      hints.push(['X', 'Give up']);
+      return hud.setHints(hints);
+    }
     if (player.state === 'DRIVE') {
       // The controls, for as long as it takes to read them.
       if (player.stateTime < 9) hints.push(['W A S D', 'Drive'], ['Space', 'Handbrake'], ['H', 'Horn']);
-      hints.push(['E', 'Get out']);
+      hints.push(['E', use?.words ?? 'Get out']);
     } else {
       if (use) hints.push(['E', use.words]);
       if (fleet.towing) hints.push(['Q', 'Let go']);
@@ -608,11 +765,19 @@ class Game {
     } else if (e.type === 'bump') {
       camera.landed(24);
     } else if (e.type === 'respawn') {
+      // Out of the river in the middle of a challenge: not all the way back.
+      if (!this.placing && this.challenges.phase === 'go') return this.backToRing();
+      this.placing = false;
       camera.snap(player.pos, player.spawnYaw);
       this.stepEase = 0;
-      this.blink.classList.add('on');
-      requestAnimationFrame(() => requestAnimationFrame(() => this.blink.classList.remove('on')));
+      this.cover();
     }
+  }
+
+  /** Hides a jump cut. */
+  private cover(): void {
+    this.blink.classList.add('on');
+    requestAnimationFrame(() => requestAnimationFrame(() => this.blink.classList.remove('on')));
   }
 
   private drawWebs(dt: number): void {

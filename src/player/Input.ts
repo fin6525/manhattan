@@ -1,7 +1,7 @@
 import { PlayerInput } from './PlayerController';
 
 /** Keys the game uses, so the page never scrolls or shifts focus instead. */
-const GAME_KEYS = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'KeyT', 'KeyM', 'KeyN', 'KeyE', 'KeyQ', 'KeyH', 'ShiftLeft', 'ShiftRight', 'Tab']);
+const GAME_KEYS = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'KeyT', 'KeyM', 'KeyN', 'KeyE', 'KeyQ', 'KeyH', 'KeyX', 'ShiftLeft', 'ShiftRight', 'Tab']);
 
 /** Keyboard and mouse. Codes, not letters, so any keyboard layout works. */
 export class Input {
@@ -14,6 +14,8 @@ export class Input {
   onMap: () => void = () => {};
   /** E: get in or out, open what is in front of you. */
   onUse: () => void = () => {};
+  /** X: give up a challenge. */
+  onQuit: () => void = () => {};
   /** Q or a click: throw a web at a car. */
   onPull: () => void = () => {};
   /** Esc, when there was no captured mouse for the browser to let go of. */
@@ -100,6 +102,7 @@ export class Input {
     if (pressed && e.code === 'KeyN') this.onMute();
     if (pressed && e.code === 'KeyE') this.onUse();
     if (pressed && e.code === 'KeyQ') this.onPull();
+    if (pressed && e.code === 'KeyX') this.onQuit();
     if (pressed && e.code === 'Escape' && !this.locked) this.onEscape();
   }
 

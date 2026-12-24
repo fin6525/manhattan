@@ -21,6 +21,18 @@
       <p id="muted" class="altitude" hidden>Sound off</p>
     </div>
 
+    <section id="race" aria-label="Challenge" hidden>
+      <p id="race-name" class="sign"></p>
+      <p id="race-time">0:00.0</p>
+      <p id="race-ring"></p>
+      <ul id="race-medals"></ul>
+      <p id="race-way"><svg id="race-arrow" viewBox="-10 -10 20 20" aria-hidden="true"><path d="M0-9 7 8 0 4-7 8Z" /></svg><span id="race-far"></span></p>
+    </section>
+    <div id="banner" role="status" hidden>
+      <p id="banner-big"></p>
+      <p id="banner-small"></p>
+    </div>
+
     <p id="hint" role="status" hidden></p>
 
     <section id="prompt" aria-label="Start">
@@ -35,7 +47,7 @@
           <dt>Shift</dt>
           <dd>Sprint, or dive in the air</dd>
           <dt>E</dt>
-          <dd>Get in and out of any car, use doors</dd>
+          <dd>Cars, doors, and the challenges in the coloured beams</dd>
           <dt>Q or click</dt>
           <dd>Web a car and pull it to you</dd>
           <dt>Mouse</dt>
@@ -43,7 +55,7 @@
           <dt>M</dt>
           <dd>Map: click a spot to go there</dd>
           <dt>R</dt>
-          <dd>Go home</dd>
+          <dd>Go home, or back to the last ring in a challenge</dd>
           <dt>N, T, Esc</dt>
           <dd>Sound, tuning, pause</dd>
         </dl>
@@ -78,6 +90,8 @@
           <h2>Map</h2>
           <p id="map-about" role="status"></p>
           <ul id="map-places"></ul>
+          <h3 id="map-left"></h3>
+          <ul id="map-courses"></ul>
           <button id="map-close" type="button" class="quiet">Close</button>
         </div>
       </div>

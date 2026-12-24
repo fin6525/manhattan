@@ -1,3 +1,6 @@
+import type { Challenges } from '../challenges/Challenges';
+import { RING_TINT, TINT } from '../challenges/RingView';
+import type { Course } from '../challenges/courses';
 import { CityPlan, GRID, LAND, NORTH, PARK, Rect, WEST } from '../city/layout';
 
 /** Pixels per metre of the drawing that both maps are cut from. */
@@ -33,6 +36,8 @@ export class MapView {
   /** Asked to go somewhere. Returns false if nobody can stand there. */
   onGo: (x: number, z: number) => boolean = () => false;
   onHome: () => void = () => {};
+  /** Asked to go to the start of a challenge. */
+  onCourse: (course: Course) => void = () => {};
   /** Height of the ground or roof at a spot, or null over water. */
   heightAt: (x: number, z: number) => number | null = () => 0;
   onToggle: (open: boolean) => void = () => {};
@@ -44,12 +49,14 @@ export class MapView {
   private readonly big = el<HTMLCanvasElement>('map-view');
   private readonly about = el('map-about');
   private readonly list = el('map-places');
+  private readonly courses = el('map-courses');
+  private readonly left = el('map-left');
   private readonly me: MapSubject = { x: 0, z: 0, yaw: 0, car: null };
-  private aim: { x: number; z: number; home?: boolean } | null = null;
+  private aim: { x: number; z: number; home?: boolean; course?: Course } | null = null;
   private clock = 0;
   private readonly home: { x: number; z: number };
 
-  constructor(plan: CityPlan) {
+  constructor(plan: CityPlan, private readonly challenges: Challenges) {
     this.home = plan.home;
     this.art = drawCity(plan);
     this.mini.addEventListener('click', (e) => {
@@ -68,17 +75,37 @@ export class MapView {
       this.go(x, z);
     });
     for (const place of places(plan)) {
-      const item = document.createElement('li');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = place.name;
-      button.addEventListener('click', () => (place.home ? this.onHome() : this.go(place.x, place.z)));
-      for (const on of ['pointerenter', 'focus']) button.addEventListener(on, () => this.point(place));
-      for (const off of ['pointerleave', 'blur']) button.addEventListener(off, () => this.point(null));
-      item.append(button);
-      this.list.append(item);
+      this.list.append(this.entry(place.name, place, () => (place.home ? this.onHome() : this.go(place.x, place.z))));
     }
     window.addEventListener('resize', () => this.open && this.paint());
+  }
+
+  private entry(name: string, at: NonNullable<MapView['aim']>, act: () => void): HTMLLIElement {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = name;
+    button.addEventListener('click', act);
+    for (const on of ['pointerenter', 'focus']) button.addEventListener(on, () => this.point(at));
+    for (const off of ['pointerleave', 'blur']) button.addEventListener(off, () => this.point(null));
+    item.append(button);
+    return item;
+  }
+
+  /** What is still to be won. */
+  private listCourses(): void {
+    const { open, total } = this.challenges;
+    this.left.textContent = open.length ? `Challenges, ${open.length} of ${total} left` : 'All challenges done. Reload the page for new ones.';
+    this.courses.replaceChildren(
+      ...open.map((course) => {
+        const item = this.entry(course.name, { x: course.start.x, z: course.start.z, course }, () => this.onCourse(course));
+        const by = document.createElement('span');
+        by.textContent = course.mode === 'car' ? 'Car' : 'Web';
+        item.firstElementChild!.append(by);
+        item.style.setProperty('--tint', TINT[course.mode]);
+        return item;
+      }),
+    );
   }
 
   setOpen(open: boolean): void {
@@ -86,6 +113,7 @@ export class MapView {
     this.root.hidden = !open;
     this.aim = null;
     if (open) {
+      this.listCourses();
       this.paint();
       this.describe();
       this.list.querySelector('button')?.focus({ preventScroll: true });
@@ -113,7 +141,35 @@ export class MapView {
     };
     pin(this.home.x, this.home.z, true);
     if (me.car) pin(me.car.x, me.car.z, false);
+    this.pins(c, (x, z) => [size / 2 + (x - me.x) * k, size / 2 + (z - me.z) * k], ratio, size);
     marker(c, size / 2, size / 2, me.yaw, 8.5 * ratio);
+  }
+
+  /** Starts, or the way on during a challenge. With `edge`, the next hoop stays in view at the rim. */
+  private pins(c: CanvasRenderingContext2D, at: (x: number, z: number) => [number, number], ratio: number, edge = 0): void {
+    const { current, next, open } = this.challenges;
+    if (!current) {
+      // The nearest one always shows, at the rim if need be.
+      const far = (o: Course) => Math.hypot(o.start.x - this.me.x, o.start.z - this.me.z);
+      const nearest = open.reduce<Course | null>((best, o) => (best && far(best) <= far(o) ? best : o), null);
+      for (const o of open) {
+        const spot = at(o.start.x, o.start.z);
+        disc(c, ...(edge && o === nearest ? hold(spot, edge, 9 * ratio) : spot), 5.2 * ratio, TINT[o.mode]);
+      }
+      return;
+    }
+    const ahead = current.rings.slice(next).map((r) => at(r.x, r.z));
+    c.beginPath();
+    for (const [x, y] of ahead) c.lineTo(x, y);
+    c.strokeStyle = RING_TINT;
+    c.globalAlpha = 0.55;
+    c.lineWidth = 2.5 * ratio;
+    c.lineJoin = 'round';
+    c.stroke();
+    c.globalAlpha = 1;
+    for (const [x, y] of ahead.slice(1).reverse()) disc(c, x, y, 3 * ratio, RING_TINT);
+    if (!ahead.length) return;
+    disc(c, ...(edge ? hold(ahead[0], edge, 11 * ratio) : ahead[0]), 6.4 * ratio, RING_TINT);
   }
 
   private go(x: number, z: number): void {
@@ -130,7 +186,7 @@ export class MapView {
     };
   }
 
-  private point(at: { x: number; z: number; home?: boolean } | null): void {
+  private point(at: MapView['aim']): void {
     this.aim = at;
     this.paint();
     this.describe();
@@ -139,6 +195,12 @@ export class MapView {
   private describe(): void {
     if (!this.aim) {
       this.about.textContent = 'Click anywhere to go there.';
+      return;
+    }
+    if (this.aim.course) {
+      const { mode, rings, style } = this.aim.course;
+      const way = mode === 'car' ? 'By car. You are lent one if you need it.' : 'On webs, from a roof.';
+      this.about.textContent = `${way} ${style === 'trial' ? 'Any route to one finish.' : `${rings.length} rings.`}`;
       return;
     }
     if (this.aim.home) {
@@ -165,6 +227,7 @@ export class MapView {
     c.drawImage(this.art, 0, 0, w, h);
     dot(c, (this.home.x - LAND.x0) * k, (this.home.z - LAND.z0) * k, 6 * ratio, true);
     if (me.car) dot(c, (me.car.x - LAND.x0) * k, (me.car.z - LAND.z0) * k, 6 * ratio, false);
+    this.pins(c, (x, z) => [(x - LAND.x0) * k, (z - LAND.z0) * k], ratio);
     marker(c, (me.x - LAND.x0) * k, (me.z - LAND.z0) * k, me.yaw, 9 * ratio);
     if (this.aim) {
       const [x, y] = [(this.aim.x - LAND.x0) * k, (this.aim.z - LAND.z0) * k];
@@ -199,6 +262,23 @@ function dot(c: CanvasRenderingContext2D, x: number, y: number, r: number, home:
   c.lineWidth = r * 0.36;
   c.lineJoin = 'round';
   c.stroke();
+  c.fill();
+}
+
+/** Keeps a spot inside a square map, `rim` from its edge, in the same direction from the middle. */
+function hold([x, y]: [number, number], size: number, rim: number): [number, number] {
+  const [dx, dy] = [x - size / 2, y - size / 2];
+  const over = Math.max(1, Math.abs(dx) / (size / 2 - rim), Math.abs(dy) / (size / 2 - rim));
+  return [size / 2 + dx / over, size / 2 + dy / over];
+}
+
+function disc(c: CanvasRenderingContext2D, x: number, y: number, r: number, colour: string): void {
+  c.beginPath();
+  c.arc(x, y, r, 0, Math.PI * 2);
+  c.strokeStyle = '#0c1114';
+  c.lineWidth = r * 0.7;
+  c.stroke();
+  c.fillStyle = colour;
   c.fill();
 }
 

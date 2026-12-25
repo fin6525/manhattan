@@ -97,6 +97,8 @@ export const LIGHT = {
   /** The headlights of the car you drive: place and strength, and which way. */
   cityHead: { value: new Vector4() },
   cityHeadWay: { value: new Vector3(0, 0, 1) },
+  /** 1 while the player looks out from inside a car: a faint light in the cabin. */
+  cityCabin: { value: 0 },
   /** Seconds, for things that blink. */
   cityClock: { value: 0 },
 };

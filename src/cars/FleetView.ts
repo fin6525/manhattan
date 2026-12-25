@@ -175,7 +175,8 @@ export class FleetView {
 
   constructor(private readonly fleet: Fleet, private readonly world: ColliderWorld, maps: ShadeMaps) {
     this.paint = cityLit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.25, side: THREE.DoubleSide }), maps, 'loose-car', {
-      detail: 'totalEmissiveRadiance += max(vColor.rgb - 1.4, 0.0) * (vColor.b > vColor.r ? 0.12 : 0.55 + 1.5 * cityNight); if (max(vColor.r, max(vColor.g, vColor.b)) < 0.1) { roughnessFactor = 0.75; metalnessFactor = 0.0; }',
+      declarations: 'uniform float cityCabin;',
+      detail: 'if (cityCabin > 0.0) { if (vColor.r > 1.4 && distance(cityPos, cityHead.xyz) < 1.2) discard; vec3 inward = normalize((vec4(normal, 0.0) * viewMatrix).xyz); totalEmissiveRadiance += (diffuseColor.rgb * 0.3 + 0.016) * cityCabin * smoothstep(2.4, 0.6, distance(cityPos, cameraPosition)) * (0.5 + 0.5 * dot(inward, vec3(0.2, 0.96, 0.2))); } totalEmissiveRadiance += max(vColor.rgb - 1.4, 0.0) * (vColor.b > vColor.r ? 0.12 : 0.55 + 1.5 * cityNight); if (max(vColor.r, max(vColor.g, vColor.b)) < 0.1) { roughnessFactor = 0.75; metalnessFactor = 0.0; }',
     });
     this.glass = cityLit(
       new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, roughness: 0.05, metalness: 0.5, depthWrite: false, side: THREE.DoubleSide }), maps, 'loose-glass',
@@ -304,6 +305,7 @@ export class FleetView {
 
   /** From inside, the glass of your own car is much clearer than it looks from outside. */
   lookOut(on: boolean): void {
+    LIGHT.cityCabin.value = on && this.fleet.mine ? 1 - 0.35 * LIGHT.cityNight.value : 0;
     for (const s of this.shells.values()) s.clear(on && s.item === this.fleet.mine ? this.pane : this.glass);
   }
 

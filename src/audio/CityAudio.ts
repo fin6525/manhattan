@@ -35,7 +35,7 @@ export interface Engine {
 /** Top speed of each gear, in m/s. */
 const GEARS = [9, 16, 25, 36, 52, 70];
 
-export type Cue = 'web' | 'release' | 'zip' | 'land' | 'bump' | 'door' | 'start' | 'lift' | 'tick' | 'go' | 'ring' | 'won' | 'lost';
+export type Cue = 'rocket' | 'empty' | 'web' | 'release' | 'zip' | 'land' | 'bump' | 'door' | 'start' | 'lift' | 'tick' | 'go' | 'ring' | 'won' | 'lost';
 
 const VOICES = 5;
 /** Seconds between updates. */
@@ -436,6 +436,34 @@ export class CityAudio {
     this.burst(this.filter('lowpass', 900, 0.4, far.node), far.start, far.end, 0.6);
   }
 
+  /** An explosion: a crack up close, a long low roll from far away, and glass coming down. */
+  boom(x: number, y: number, z: number): void {
+    if (!this.playing || this.muted) return;
+    const { level, pan } = this.hear(x, y, z, 60);
+    if (level < 0.01) return;
+    const near = smoothstep(level, 0.15, 0.7);
+    // Sound takes a moment to get here.
+    const late = this.at ? Math.min(1.2, Math.hypot(x - this.at.x, y - this.at.y, z - this.at.z) / 340) : 0;
+    const crack = this.shape(1.5 * level * (0.3 + 0.7 * near), 0.001, 0.02, 0.16, this.dry, late, pan);
+    this.burst(this.filter('highpass', 900, 0.5, crack.node), crack.start, crack.end, 1.3);
+    const thump = this.shape(2.1 * level, 0.003, 0.08, 0.75, this.dry, late, pan * 0.5);
+    const o = this.note('sine', 118, thump.node, thump.start, thump.end);
+    o.frequency.exponentialRampToValueAtTime(34, thump.end);
+    const o2 = this.note('triangle', 71, thump.node, thump.start, thump.end);
+    o2.frequency.exponentialRampToValueAtTime(29, thump.end);
+    const body = this.shape(1.9 * level, 0.004, 0.12, 0.9, this.dry, late, pan * 0.6);
+    const f = this.filter('lowpass', lerp(700, 2600, near), 0.5, body.node);
+    f.frequency.exponentialRampToValueAtTime(130, body.end);
+    this.burst(f, body.start, body.end, 0.62);
+    // Rolls away between the buildings.
+    const roll = this.shape(1.2 * level, 0.05, 0.3, 2.1, this.echo, late + 0.05, pan * 0.3);
+    this.burst(this.filter('lowpass', 420, 0.5, roll.node), roll.start, roll.end, 0.5);
+    for (let i = 0; i < 9 * near; i++) {
+      const bit = this.shape(0.1 * level, 0.001, 0.004, lerp(0.05, 0.22, this.random()), this.dry, late + 0.35 + this.random() * 1.1, clamp(pan + this.random() - 0.5, -1, 1));
+      this.note(this.random() < 0.5 ? 'sine' : 'triangle', lerp(700, 5200, this.random() ** 2), bit.node, bit.start, bit.end);
+    }
+  }
+
   /** A driver who has had enough of waiting. */
   hornAt(x: number, y: number, z: number): void {
     if (!this.playing || this.muted) return;
@@ -642,6 +670,21 @@ export class CityAudio {
       // The far end sticks.
       const hit = this.shape(0.16, 0.002, 0.005, 0.07, this.echo, 0.11, 0);
       this.burst(this.filter('bandpass', 1700, 1.2, hit.node), hit.start, hit.end);
+    } else if (kind === 'rocket') {
+      const bang = this.shape(1.1, 0.002, 0.03, 0.3, this.dry, 0, 0.1);
+      const low = this.note('sine', 150, bang.node, bang.start, bang.end);
+      low.frequency.exponentialRampToValueAtTime(42, bang.end);
+      this.burst(this.filter('lowpass', 2300, 0.5, bang.node), bang.start, bang.end, 0.8);
+      // The motor, going away.
+      const s = this.shape(0.75, 0.03, 0.12, 0.95, this.dry, 0.02, 0);
+      const f = this.filter('bandpass', 1500, 0.7, s.node);
+      f.frequency.exponentialRampToValueAtTime(420, s.end);
+      this.burst(f, s.start, s.end, 1.1);
+      const far = this.shape(0.4, 0.02, 0.1, 0.9, this.echo, 0.06, 0);
+      this.burst(this.filter('lowpass', 900, 0.5, far.node), far.start, far.end, 0.7);
+    } else if (kind === 'empty') {
+      const s = this.shape(0.2, 0.001, 0.004, 0.03, this.room, 0, 0);
+      this.burst(this.filter('bandpass', 2600, 2, s.node), s.start, s.end);
     } else if (kind === 'door') {
       const s = this.shape(0.6, 0.002, 0.01, 0.12, this.room, 0, 0);
       const o = this.note('sine', 120, s.node, s.start, s.end);

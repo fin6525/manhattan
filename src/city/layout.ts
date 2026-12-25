@@ -559,6 +559,15 @@ function furnishStreets(plan: CityPlan, rng: Rng): void {
           if (rng.chance(0.62)) plan.trees.push({ x: x + rng.range(-1, 1), y: 0.15, z, turn: rng.range(0, 6.28), scale: rng.range(0.6, 1), hue: rng.next() });
         }
       }
+      // Fewer lamps in the side streets, and never where a tree already stands.
+      for (const [off, z, turn] of [[31, s.z0 + 0.9, Math.PI / 2], [95, s.z0 + 0.9, Math.PI / 2], [50, s.z1 - 0.9, -Math.PI / 2]]) {
+        for (const nudge of [0, 3, -3, 6, -6]) {
+          const x = s.x0 + off + nudge;
+          if (plan.trees.some((t) => Math.abs(t.z - z) < 2 && Math.abs(t.x - x) < 2.4)) continue;
+          plan.lamps.push({ x, y: 0.15, z, turn, scale: 1, hue: 0 });
+          break;
+        }
+      }
       for (const z of [s.z0 + 14, (s.z0 + s.z1) / 2, s.z1 - 14]) {
         plan.lamps.push({ x: s.x0 + 0.9, y: 0.15, z, turn: Math.PI, scale: 1, hue: 0 });
         plan.lamps.push({ x: s.x1 - 0.9, y: 0.15, z, turn: 0, scale: 1, hue: 0 });
@@ -623,6 +632,11 @@ export function cornice(b: Building): number {
   const height = b.tiers[b.tiers.length - 1].y1;
   const masonry = b.style === 'brick' || b.style === 'limestone' || b.style === 'deco';
   return masonry ? (height < 75 ? 0.55 : 0.28) : 0.06;
+}
+
+/** Whether the ground floor is a row of shop windows. */
+export function hasShops(b: Building): boolean {
+  return b.shops && b.style !== 'glass' && b.style !== 'steel' && b.style !== 'ribbon' && b.tiers[b.tiers.length - 1].y1 < 130;
 }
 
 /** The apartment's walls, window frames and furniture, in the shell of its tier. */

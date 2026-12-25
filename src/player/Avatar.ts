@@ -6,7 +6,8 @@ import { dress, Part, Slot } from './body';
 import * as moves from './moves';
 import { Outfit } from './outfit';
 import { PlayerController, PlayerEvent } from './PlayerController';
-import { Flow, JOINTS, Joint, Pose, SEAT, fromVector, settle, toVector } from './rig';
+import { FORE_GRIP, GRIP, LauncherModel, MUZZLE } from '../rocket/launcher';
+import { Flow, JOINTS, Joint, Pose, SEAT, bendArm, fromVector, settle, toVector } from './rig';
 import { Scarf } from './Scarf';
 
 type Move = 'ground' | 'perch' | 'roll' | 'air' | 'swing' | 'zip' | 'wallrun' | 'climb' | 'vault' | 'drive';
@@ -24,6 +25,18 @@ export class Avatar {
   readonly scarf: Scarf;
   /** For the wardrobe: stand still and face this yaw, whatever the game is doing. */
   posing: number | null = null;
+  /** Face this way on the ground, whichever way the feet go. Null: the way they go. */
+  face: number | null = null;
+  readonly launcher: LauncherModel;
+  /** What the launcher is pointed at, or null to carry it on the back. */
+  target: THREE.Vector3 | null = null;
+  /** 0 = on the back, 1 = on the shoulder. */
+  raised = 0;
+  private readonly aimed = new THREE.Vector3(0, 0, 50);
+  private recoil = 0;
+  private readonly m1 = new THREE.Matrix4();
+  private readonly q2 = new THREE.Quaternion();
+  private readonly q3 = new THREE.Quaternion();
 
   private readonly spinner = new THREE.Group();
   private readonly joints = {} as Record<Joint, THREE.Group>;
@@ -31,6 +44,9 @@ export class Avatar {
   private readonly materials = {} as Record<Slot, THREE.MeshStandardMaterial>;
   private worn = '';
   private scarfOn = false;
+  private packed = false;
+  private headless = false;
+  private readonly nothing = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
 
   private readonly pose = new Pose();
   private readonly flow = new Flow();
@@ -42,6 +58,8 @@ export class Avatar {
   private bank = 0;
   private push = 0;
   private turn = 0;
+  /** Which way the feet go, seen from the body, in radians. */
+  private off = 0;
   private readonly look = { yaw: 0, pitch: 0 };
   /** The knees taking up a landing: distance and speed. */
   private squash = 0;
@@ -85,11 +103,13 @@ export class Avatar {
     this.joints.foreR.add(this.hands[1]);
     this.object.add(this.spinner);
     this.scarf = new Scarf(maps);
+    this.launcher = new LauncherModel(maps);
     this.wear(outfit);
   }
 
   /** Changes clothes. Only a new shape rebuilds the body; a new colour is instant. */
   wear(o: Outfit): void {
+    this.behead(false);
     const shape = [o.top, o.bottom, o.shoes, o.hat, o.hair, o.extra].join();
     if (shape !== this.worn) {
       this.worn = shape;
@@ -124,6 +144,7 @@ export class Avatar {
     tint('extraDark', c.extra, 0.66);
     this.scarf.material.color.setHex(c.extra);
     this.scarfOn = o.extra === 'scarf';
+    this.packed = o.extra === 'backpack';
   }
 
   private material(slot: Slot): THREE.MeshStandardMaterial {
@@ -134,9 +155,43 @@ export class Avatar {
     ));
   }
 
+  /** In first person the head is where the camera is: it only casts its shadow. */
+  behead(on: boolean): void {
+    if (on === this.headless) return;
+    this.headless = on;
+    this.launcher.sight.visible = !on;
+    for (const c of this.joints.head.children) {
+      if (!(c instanceof THREE.Mesh)) continue;
+      if (on) {
+        c.userData.skin = c.material;
+        c.material = this.nothing;
+      } else if (c.userData.skin) c.material = c.userData.skin;
+    }
+  }
+
+  /** Between the eyes, a little in front of the face. */
+  eyes(out: THREE.Vector3): THREE.Vector3 {
+    return out.set(0, 0.135, 0.085).applyMatrix4(this.joints.head.matrixWorld);
+  }
+
   show(on: boolean): void {
     this.object.visible = on;
-    this.scarf.mesh.visible = on && this.scarfOn;
+    this.scarf.mesh.visible = on && this.scarfOn && !this.headless;
+    // In the wardrobe it would only hide the clothes,
+    // and at the wheel there is no room for it.
+    this.launcher.object.visible = on && this.posing === null && this.move !== 'drive';
+  }
+
+  /** Where a rocket leaves the tube, and where the blast behind it goes. */
+  muzzle(out: THREE.Vector3, back: THREE.Vector3): THREE.Vector3 {
+    this.launcher.object.updateMatrixWorld();
+    back.set(0, 0, -0.5).applyMatrix4(this.launcher.object.matrixWorld);
+    return out.set(0, 0, MUZZLE + 0.1).applyMatrix4(this.launcher.object.matrixWorld);
+  }
+
+  kick(): void {
+    this.recoil = 1;
+    this.launcher.loaded.visible = false;
   }
 
   /** Forget the past, after being put somewhere else. */
@@ -194,8 +249,10 @@ export class Avatar {
     this.orient(dt, p, speed, flat);
     this.object.position.copy(at).add(this.offset);
     this.spin(dt, p);
+    this.turnToAim(dt, p);
     this.object.updateMatrixWorld(true);
     this.pointArms(p, dt);
+    this.carry(p);
 
     if (this.scarfOn) {
       this.joints.chest.getWorldPosition(this.tmp);
@@ -264,8 +321,13 @@ export class Avatar {
     const goal = diving ? 1 - soon : 0;
     this.dive += clamp(goal - this.dive, -dt / 0.36, dt / 0.62);
 
+    // Walking sideways or backwards while facing something.
+    const facing = this.face !== null && (p.state === 'GROUND' || p.footing) ? this.face : heading;
+    const off = flat > 0.3 ? angleDelta(facing, heading) : 0;
+    this.off += angleDelta(this.off, off) * damp(10, dt);
+
     // Eyes: towards the camera's target, as far as a neck goes.
-    const body = this.posing ?? heading;
+    const body = this.posing ?? facing;
     let dy = angleDelta(body, this.posing === null ? yaw : body) * DEG;
     if (Math.abs(dy) > 125) dy = 0;
     this.look.yaw = ease(this.look.yaw, clamp(dy, -68, 68), 6);
@@ -308,6 +370,7 @@ export class Avatar {
           push: wall || posing ? 0 : this.push,
           turn: wall || posing ? 0 : this.turn,
           lookYaw: wall ? 0 : look.yaw, lookPitch: wall ? 0 : look.pitch,
+          wayX: wall || posing ? 0 : Math.sin(this.off), wayZ: wall || posing ? 1 : Math.cos(this.off),
         });
       }
     }
@@ -351,6 +414,8 @@ export class Avatar {
     if (this.posing !== null) {
       fwd.set(Math.sin(this.posing), 0, Math.cos(this.posing));
       k = 16;
+    } else if (this.move === 'ground' && this.face !== null) {
+      fwd.set(Math.sin(this.face), 0, Math.cos(this.face));
     } else if (this.move === 'vault') {
       fwd.copy(p.ledgeNormal).negate();
       k = 16;
@@ -430,6 +495,75 @@ export class Avatar {
       this.spinner.rotation.x = eased(this.roll);
       this.spinner.position.y = -0.42 * Math.min(1, Math.sin(this.roll * Math.PI) * 2.4);
     }
+  }
+
+  /** Twists the waist so that the shoulders face what the launcher points at. */
+  private turnToAim(dt: number, p: PlayerController): void {
+    if (this.target) this.aimed.copy(this.target);
+    // Drawn a little quicker than it is put away.
+    this.raised = clamp(this.raised + (this.target ? dt / 0.2 : -dt / 0.34), 0, 1);
+    this.recoil *= Math.exp(-7 * dt);
+    if (this.recoil < 0.4) this.launcher.loaded.visible = true;
+    if (this.raised <= 0) return;
+    const k = smoothstep(this.raised, 0, 1);
+    this.tmp.subVectors(this.aimed, this.object.position);
+    const flat = Math.hypot(this.tmp.x, this.tmp.z);
+    this.fwd.set(0, 0, 1).applyQuaternion(this.object.quaternion);
+    const loose = p.state === 'SWING' || p.state === 'WALL' ? 0.6 : 1;
+    const yaw = flat > 0.5 ? clamp(angleDelta(Math.atan2(this.fwd.x, this.fwd.z), Math.atan2(this.tmp.x, this.tmp.z)) * DEG, -95, 95) * k * loose : 0;
+    const pitch = -clamp(Math.atan2(this.tmp.y, flat) * DEG, -50, 60) * k * loose;
+    const twist = (j: Joint, x: number, y: number) => this.joints[j].quaternion.multiply(this.q.setFromEuler(this.e.set(x / DEG, y / DEG, 0, 'YXZ')));
+    twist('spine', pitch * 0.12, yaw * 0.4);
+    twist('chest', pitch * 0.25 - this.recoil * 7, yaw * 0.42);
+    twist('head', pitch * 0.2, yaw * 0.12);
+  }
+
+  /** The launcher: slung across the back, or on the right shoulder with both hands on it. */
+  private carry(p: PlayerController): void {
+    const { launcher, joints, m1, q, q2 } = this;
+    const { object } = launcher;
+    const k = smoothstep(this.raised, 0, 1);
+    const chest = joints.chest.matrixWorld;
+    joints.chest.getWorldQuaternion(q2);
+    // On the back: muzzle over the right shoulder, grips out to the side.
+    this.fwd.set(-0.5, 0.866, 0);
+    this.up.set(0.866, 0.5, 0);
+    this.side.crossVectors(this.up, this.fwd);
+    object.quaternion.copy(q2).multiply(q.setFromRotationMatrix(m1.makeBasis(this.side, this.up, this.fwd)));
+    object.position.set(0.05, 0.02, this.packed ? -0.36 : -0.215).addScaledVector(this.fwd, -0.12).applyMatrix4(chest);
+    if (k <= 0) return;
+    const at = this.tmp2.set(-0.176, 0.272, 0.02).applyMatrix4(chest);
+    const way = this.fwd.subVectors(this.aimed, at);
+    if (way.lengthSq() < 4) way.set(0, 0, 1).applyQuaternion(q2);
+    way.normalize();
+    this.side.crossVectors(UP, way);
+    if (this.side.lengthSq() < 0.01) this.side.set(1, 0, 0).applyQuaternion(q2);
+    this.side.normalize();
+    this.up.crossVectors(way, this.side);
+    q.setFromRotationMatrix(m1.makeBasis(this.side, this.up, way));
+    q.multiply(this.q3.setFromAxisAngle(this.tmp.set(1, 0, 0), -this.recoil * 0.13));
+    object.quaternion.slerp(q, k);
+    // Over the shoulder, not through it.
+    object.position.lerp(at, k).addScaledVector(this.up, Math.sin(k * Math.PI) * 0.16).addScaledVector(way, -this.recoil * 0.13 * k);
+    object.updateMatrixWorld(true);
+    for (const s of ['R', 'L'] as const) {
+      const mine = s === 'L' ? -1 : 1;
+      const busy = (p.state === 'SWING' && p.hand === mine) || (p.pulling && p.pullHand === mine);
+      if (busy) continue;
+      this.hold(s, this.tmp.copy(s === 'R' ? GRIP : FORE_GRIP).applyMatrix4(object.matrixWorld), smoothstep(this.raised, s === 'R' ? 0 : 0.35, 1));
+    }
+  }
+
+  /** Puts a palm at a spot in the world. */
+  private hold(s: 'L' | 'R', at: THREE.Vector3, amount: number): void {
+    const arm = this.joints[`arm${s}`];
+    arm.getWorldPosition(this.tmp2);
+    this.joints.chest.getWorldQuaternion(this.q).invert();
+    const to = at.sub(this.tmp2).applyQuaternion(this.q);
+    bendArm(to, this.tmp2.set(s === 'L' ? 0.5 : -0.75, -1, -0.1), this.q, this.q2);
+    arm.quaternion.slerp(this.q, amount);
+    this.joints[`fore${s}`].quaternion.slerp(this.q2, amount);
+    arm.updateMatrixWorld(true);
   }
 
   /** Points each hand at the web it holds: one to swing on, one to pull a car with. */

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ShadeMaps, cityLit } from '../city/atmosphere';
 import { clamp, lerp, smoothstep } from '../physics/math';
+import { LIGHT } from '../city/daylight';
 import { ColliderWorld } from '../physics/colliders';
 import { Bit, Bits, Skids } from './effects';
 import { Fleet, Loose } from './Fleet';
@@ -16,7 +17,12 @@ class Shell {
   private readonly wheels: THREE.Object3D[] = [];
   private readonly bodyStart: Float32Array;
   private readonly glassStart: Float32Array;
+  /** Which corners belong to the lamps, and how bright each is when on. */
+  private readonly lamps: { i: number; r: number; g: number; b: number }[] = [];
+  private lit = true;
   dents = 0;
+  /** Seconds since it burnt out, or -1. */
+  burning = -1;
 
   constructor(readonly item: Loose, model: CarModel, wheel: THREE.BufferGeometry, paint: THREE.Material, glass: THREE.Material) {
     const { car } = item;
@@ -24,6 +30,7 @@ class Shell {
     const c = own.attributes.color;
     const tint = new THREE.Color(car.paint);
     for (let i = 0; i < c.count; i++) if (c.getX(i) === 1 && c.getY(i) === 1 && c.getZ(i) === 1) c.setXYZ(i, tint.r, tint.g, tint.b);
+    for (let i = 0; i < c.count; i++) if (c.getX(i) > 1.4) this.lamps.push({ i, r: c.getX(i), g: c.getY(i), b: c.getZ(i) });
     this.body = new THREE.Mesh(own, paint);
     this.bodyStart = own.attributes.position.array.slice() as Float32Array;
 
@@ -67,6 +74,42 @@ class Shell {
       g.rotation.y = i < 2 ? car.steering : 0;
       g.children[0].rotation.x = w.roll;
     });
+  }
+
+  clear(glass: THREE.Material): void {
+    this.glass.material = glass;
+    this.glass.castShadow = false;
+  }
+
+  /** Switches the lamps that still work on or off. */
+  light(on: boolean): void {
+    if (on === this.lit) return;
+    this.lit = on;
+    const c = this.body.geometry.attributes.color as THREE.BufferAttribute;
+    const was = on ? 0.3 : 1;
+    const k = on ? 1 : 0.3;
+    for (const l of this.lamps) if (Math.abs(c.getX(l.i) - l.r * was) < 0.01) c.setXYZ(l.i, l.r * k, l.g * k, l.b * k);
+    c.needsUpdate = true;
+  }
+
+  /** After an explosion: soot, no glass, and panels bent out of shape. */
+  burn(): void {
+    this.burning = 0;
+    this.light(false);
+    this.glass.visible = false;
+    const s = this.item.car.shape;
+    for (const [x, z] of [[-0.6, 0.6], [0.7, 0.1], [0.1, -0.7], [-0.7, -0.3], [0.3, 0.9]]) {
+      this.press(this.body.geometry, this.bodyStart, { at: new THREE.Vector3(x * s.w, s.h * 0.7, z * s.l), way: new THREE.Vector3(x * 0.4, 0.7, z * 0.3), force: 9, what: 'car' }, 1.25, 0.34, false);
+    }
+    const p = this.body.geometry.attributes.position as THREE.BufferAttribute;
+    const c = this.body.geometry.attributes.color as THREE.BufferAttribute;
+    for (let i = 0; i < c.count; i++) {
+      const n = 0.5 + 0.5 * Math.sin(p.getX(i) * 9 + p.getZ(i) * 5) * Math.sin(p.getY(i) * 8 - p.getZ(i) * 7);
+      // Bare, rusty metal where the paint burnt off, soot everywhere else.
+      const rust = n > 0.72 ? 1 : 0;
+      c.setXYZ(i, c.getX(i) * 0.05 + 0.012 + rust * 0.07, c.getY(i) * 0.05 + 0.011 + rust * 0.03, c.getZ(i) * 0.05 + 0.011 + rust * 0.015);
+    }
+    c.needsUpdate = true;
   }
 
   /** Pushes the metal in around a hit. */
@@ -124,17 +167,23 @@ export class FleetView {
   private readonly models = new Map<Kind, { car: CarModel; wheel: THREE.BufferGeometry }>();
   private readonly paint: THREE.Material;
   private readonly glass: THREE.Material;
-  private readonly bits = new Bits();
+  private readonly pane: THREE.Material;
+  /** Everything small that flies about, also for the rockets. */
+  readonly bits = new Bits();
   private readonly skids = new Skids();
   private readonly p = new THREE.Vector3();
 
   constructor(private readonly fleet: Fleet, private readonly world: ColliderWorld, maps: ShadeMaps) {
     this.paint = cityLit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.25, side: THREE.DoubleSide }), maps, 'loose-car', {
-      detail: 'totalEmissiveRadiance += max(vColor.rgb - 1.4, 0.0) * 0.55; if (max(vColor.r, max(vColor.g, vColor.b)) < 0.1) { roughnessFactor = 0.75; metalnessFactor = 0.0; }',
+      detail: 'totalEmissiveRadiance += max(vColor.rgb - 1.4, 0.0) * (vColor.b > vColor.r ? 0.12 : 0.55 + 1.5 * cityNight); if (max(vColor.r, max(vColor.g, vColor.b)) < 0.1) { roughnessFactor = 0.75; metalnessFactor = 0.0; }',
     });
     this.glass = cityLit(
       new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, roughness: 0.05, metalness: 0.5, depthWrite: false, side: THREE.DoubleSide }), maps, 'loose-glass',
       { detail: 'if (vColor.a > 0.6) { roughnessFactor = 0.5; metalnessFactor = 0.0; diffuseColor.rgb *= 0.7 + 0.6 * step(0.5, fract(sin(dot(floor(cityPos * 26.0), vec3(12.9, 78.2, 37.7))) * 43758.5)); }' },
+    );
+    this.pane = cityLit(
+      new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.22, roughness: 0.05, metalness: 0.2, depthWrite: false, side: THREE.DoubleSide }), maps, 'loose-pane',
+      { detail: 'if (vColor.a > 0.6) { diffuseColor.a = 0.5; roughnessFactor = 0.5; diffuseColor.rgb *= 0.7 + 0.6 * step(0.5, fract(sin(dot(floor(cityPos * 26.0), vec3(12.9, 78.2, 37.7))) * 43758.5)); }' },
     );
     this.group.add(this.bits.mesh, this.skids.mesh);
   }
@@ -144,6 +193,23 @@ export class FleetView {
     let m = this.models.get(kind);
     if (!m) this.models.set(kind, (m = { car: carModel(kind), wheel: wheelModel(kind) }));
     return m;
+  }
+
+  /** An unseen car, there only while the shaders are built, so that the first crash does not stutter. */
+  warmUp(): () => void {
+    const m = this.prepare('saloon');
+    const item: Loose = { id: 0, car: new Vehicle('saloon', 0xffffff), spot: { x: 0, y: 0, z: 0, turn: 0, scale: 1, hue: 0 }, from: 'parked', i: 0, lit: false };
+    const shells = [this.glass, this.pane].map((glass) => new Shell(item, m.car, m.wheel, this.paint, glass));
+    for (const s of shells) {
+      s.group.visible = false;
+      this.group.add(s.group);
+    }
+    return () => {
+      for (const s of shells) {
+        this.group.remove(s.group);
+        s.dispose();
+      }
+    };
   }
 
   hide(on: boolean): void {
@@ -165,7 +231,10 @@ export class FleetView {
       for (const h of item.car.hits) if (h.force > 1.6) this.crash(shell, h);
       item.car.hits.length = 0;
       shell.sync(back);
+      if (item.car.wrecked && shell.burning < 0) shell.burn();
+      shell.light(item.lit);
       this.trail(item.car, item.id, dt);
+      if (shell.burning >= 0) this.flames(shell, dt);
     }
     for (const [id, shell] of this.shells) {
       if (seen.has(id)) continue;
@@ -174,6 +243,18 @@ export class FleetView {
       this.shells.delete(id);
     }
     bits.update(dt, (x, z, y) => this.world.groundAt(x, z, y));
+
+    // The headlights of the car you drive light up whatever is ahead.
+    const mine = fleet.mine;
+    const night = LIGHT.cityNight.value;
+    const head = LIGHT.cityHead.value;
+    head.w = mine?.lit ? 11 * smoothstep(night, 0.1, 0.8) : 0;
+    if (mine) {
+      const { car } = mine;
+      const at = car.toWorld(0, car.shape.h * 0.46, car.shape.l + 0.1, this.p).addScaledVector(car.vel, -back);
+      head.set(at.x, at.y, at.z, head.w);
+      LIGHT.cityHeadWay.value.copy(car.ahead).addScaledVector(car.up, -0.055).normalize();
+    }
   }
 
   private crash(shell: Shell, h: Hit): void {
@@ -187,6 +268,24 @@ export class FleetView {
     if (h.force > 3) for (let i = 0; i < 5; i++) this.bits.puff(Bit.Dust, at.x, at.y, at.z, vel.x * 0.2, 0.6, vel.z * 0.2, 1.2, 0.42);
   }
 
+  /** A burnt-out car burns for a while, then smoulders. */
+  private flames(shell: Shell, dt: number): void {
+    const { car } = shell.item;
+    shell.burning += dt;
+    const t = shell.burning;
+    const s = car.shape;
+    const spot = () => car.toWorld((Math.random() - 0.5) * s.w * 1.5, s.h * (0.45 + Math.random() * 0.35), (Math.random() - 0.45) * s.l * 1.5, this.p);
+    const hot = 1 - smoothstep(t, 6, 15);
+    if (Math.random() < dt * 34 * hot) {
+      const at = spot();
+      this.bits.puff(Bit.Fire, at.x, at.y, at.z, car.vel.x * 0.8, 1.2, car.vel.z * 0.8, 0.5, Math.random(), 0.4 + 0.35 * hot);
+    }
+    if (Math.random() < dt * (11 * hot + 3 * (1 - smoothstep(t, 25, 60)))) {
+      const at = spot();
+      this.bits.puff(Bit.Soot, at.x, at.y + 0.5, at.z, car.vel.x * 0.6 + 0.3, 1.8, car.vel.z * 0.6, 0.4, 0.06, 0.36 + 0.2 * hot);
+    }
+  }
+
   /** Tyre marks and smoke, and steam from a wrecked engine. */
   private trail(car: Vehicle, id: number, dt: number): void {
     const s = car.shape;
@@ -197,10 +296,15 @@ export class FleetView {
       this.skids.drag(`${id}.${i}`, sliding, at.x, floor, at.z, clamp(w.slip * 0.07, 0.15, 0.6));
       if (sliding && w.slip > 4 && Math.random() < dt * 26) this.bits.puff(Bit.Smoke, at.x, floor + 0.15, at.z, car.vel.x * 0.25, 0.4, car.vel.z * 0.25, 0.5, 0.62);
     });
-    if (car.damage > 0.4 && Math.random() < dt * lerp(4, 20, car.damage)) {
+    if (!car.wrecked && car.damage > 0.4 && Math.random() < dt * lerp(4, 20, car.damage)) {
       const at = car.toWorld((Math.random() - 0.5) * s.w, s.h * 0.62, s.l * 0.72, this.p);
       this.bits.puff(Bit.Smoke, at.x, at.y, at.z, car.vel.x * 0.75, 1.3, car.vel.z * 0.75, 0.35, car.damage > 0.75 ? 0.1 : 0.55);
     }
+  }
+
+  /** From inside, the glass of your own car is much clearer than it looks from outside. */
+  lookOut(on: boolean): void {
+    for (const s of this.shells.values()) s.clear(on && s.item === this.fleet.mine ? this.pane : this.glass);
   }
 
   splash(at: THREE.Vector3): void {

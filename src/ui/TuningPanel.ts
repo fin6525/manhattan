@@ -1,3 +1,4 @@
+import { clockFace } from '../city/daylight';
 import { Tuning, tuning } from '../config';
 
 type NumberKey = { [K in keyof Tuning]: Tuning[K] extends number ? K : never }[keyof Tuning];
@@ -14,6 +15,8 @@ interface Slider {
 }
 
 const SLIDERS: Slider[] = [
+  { key: 'hour', label: 'Time of day', min: 0, max: 24, step: 0.05, show: clockFace },
+  { key: 'dayLength', label: 'Length of a day', min: 2, max: 60, step: 1, show: (v) => `${v.toFixed(0)} min` },
   { key: 'gravity', label: 'Gravity', min: 5, max: 45, step: 0.5, show: (v) => `${v.toFixed(1)} m/s²` },
   { key: 'ropeMaxLength', label: 'Rope max length', min: 30, max: 140, step: 1, show: (v) => `${v.toFixed(0)} m` },
   { key: 'swingAssist', label: 'Swing assist', min: 0, max: 1.5, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
@@ -24,6 +27,9 @@ const SLIDERS: Slider[] = [
 ];
 
 const FLAGS: { key: FlagKey; label: string }[] = [
+  { key: 'timePasses', label: 'Time passes by itself' },
+  { key: 'firstPerson', label: 'First person on foot and in cars' },
+  { key: 'speedLines', label: 'Speed lines while swinging' },
   { key: 'autoRelease', label: 'Webs let go by themselves' },
   { key: 'autoChain', label: 'Holding Space or Swing fires the next web' },
   { key: 'invertY', label: 'Invert looking up and down' },
@@ -42,6 +48,7 @@ export class TuningPanel {
   private readonly refresh: (() => void)[] = [];
   private frames = 0;
   private clock = 0;
+  private showHour = () => {};
 
   constructor() {
     this.tab.addEventListener('click', () => {
@@ -58,12 +65,17 @@ export class TuningPanel {
     reset.textContent = 'Reset values';
     reset.addEventListener('click', () => {
       Object.assign(tuning, this.defaults);
-      this.refresh.forEach((r) => r());
+      this.sync();
       reset.blur();
     });
     this.stats = document.createElement('p');
     this.stats.className = 'stats';
     this.body.append(reset, this.stats);
+  }
+
+  /** Something else changed a value. */
+  sync(): void {
+    this.refresh.forEach((r) => r());
   }
 
   setOpen(open: boolean): void {
@@ -91,6 +103,7 @@ export class TuningPanel {
       value.textContent = s.show(tuning[s.key]);
       input.style.setProperty('--fill', `${((tuning[s.key] - s.min) / (s.max - s.min)) * 100}%`);
     };
+    if (s.key === 'hour') this.showHour = () => document.activeElement !== input && show();
     input.addEventListener('input', () => {
       tuning[s.key] = Number(input.value);
       show();
@@ -124,6 +137,7 @@ export class TuningPanel {
     this.frames++;
     this.clock += dt;
     if (this.clock < 0.5) return;
+    if (this.open && tuning.timePasses) this.showHour();
     if (this.open) this.stats.textContent = `${Math.round(this.frames / this.clock)} fps\n${info()}`;
     this.frames = this.clock = 0;
   }

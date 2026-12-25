@@ -3,7 +3,7 @@ import { clamp } from '../physics/math';
 import { PlayerInput } from './PlayerController';
 
 /** Keys the game uses, so the page never scrolls or shifts focus instead. */
-const GAME_KEYS = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'KeyT', 'KeyM', 'KeyN', 'KeyE', 'KeyQ', 'KeyH', 'KeyX', 'ShiftLeft', 'ShiftRight', 'Tab']);
+const GAME_KEYS = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'KeyT', 'KeyM', 'KeyN', 'KeyE', 'KeyQ', 'KeyH', 'KeyX', 'KeyF', 'KeyV', 'ShiftLeft', 'ShiftRight', 'Tab']);
 
 /**
  * Keyboard and mouse. Codes, not letters, so any keyboard layout works. The
@@ -23,6 +23,10 @@ export class Input {
   onQuit: () => void = () => {};
   /** Q or a click: throw a web at a car. */
   onPull: () => void = () => {};
+  /** F or the right mouse button: fire the rocket launcher. */
+  onFire: () => void = () => {};
+  /** V: first person, or back behind the player. */
+  onView: () => void = () => {};
   /** Esc, when there was no captured mouse for the browser to let go of. */
   onEscape: () => void = () => {};
 
@@ -57,8 +61,12 @@ export class Input {
     canvas.addEventListener('mousedown', (e) => {
       this.dragging = true;
       if (this.locked && e.button === 0) this.onPull();
+      if (e.button === 2 && !this.menus()) this.press('KeyF', true);
     });
-    window.addEventListener('mouseup', () => (this.dragging = false));
+    window.addEventListener('mouseup', (e) => {
+      this.dragging = false;
+      if (e.button === 2) this.lift('KeyF');
+    });
     window.addEventListener('mousemove', (e) => {
       if (!this.locked && !this.dragging) return;
       // Some browsers report one huge jump as the pointer locks; ignore those.
@@ -119,6 +127,8 @@ export class Input {
     if (code === 'KeyE') this.onUse();
     if (code === 'KeyQ') this.onPull();
     if (code === 'KeyX') this.onQuit();
+    if (code === 'KeyF') this.onFire();
+    if (code === 'KeyV') this.onView();
     if (code === 'Escape' && !this.locked) this.onEscape();
   }
 
@@ -151,6 +161,11 @@ export class Input {
   arrows(): { x: number; y: number } {
     const on = (code: string) => (this.down.has(code) ? 1 : 0);
     return { x: on('ArrowRight') - on('ArrowLeft'), y: on('ArrowDown') - on('ArrowUp') };
+  }
+
+  /** Fire is held down. */
+  get firing(): boolean {
+    return this.down.has('KeyF');
   }
 
   get horn(): boolean {

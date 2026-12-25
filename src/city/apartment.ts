@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { HOME_GLSL, SHADE_GLSL, SKY_GLSL, SUN_DIRECTION, ShadeMaps, cityLit } from './atmosphere';
+import { HOME_GLSL, SHADE_GLSL, SKY_GLSL, ShadeMaps, cityLit, shadeUniforms } from './atmosphere';
+import { LIGHT, START_SUN } from './daylight';
 import { DOORWAY, DOOR_HEIGHT, FURNITURE, HOME, LAMPS, TERRACE, WINDOWS } from './home';
 import { furnish, plant } from './furniture';
 import { Kit, Rgb, rod, slab, turned } from './kit';
@@ -20,7 +21,7 @@ export class Apartment {
     const kit = furnish();
     const g = kit.build();
     g.translate(0, HOME.floor, HOME.z1);
-    g.setAttribute('baked', bake(g, kit.panels));
+    for (const [name, a] of Object.entries(bake(g, kit.panels))) g.setAttribute(name, a);
     this.indoors = new THREE.Mesh(g, roomMaterial(maps));
     this.indoors.castShadow = this.indoors.receiveShadow = true;
     this.group.add(this.indoors, this.windowsAndDoors(maps), terrace(maps));
@@ -100,9 +101,9 @@ function blockers(): Float64Array {
 
 /** Share of the sun that comes through the glass to a point, by the same sum as the shader. */
 function sunAt(x: number, y: number, z: number): number {
-  const s = (HOME.z1 + 0.16 - z) / SUN_DIRECTION.z;
-  const qx = x + SUN_DIRECTION.x * s;
-  const qy = y + SUN_DIRECTION.y * s - HOME.floor;
+  const s = (HOME.z1 + 0.16 - z) / START_SUN.z;
+  const qx = x + START_SUN.x * s;
+  const qy = y + START_SUN.y * s - HOME.floor;
   for (const o of WINDOWS) if (qx > o.x0 && qx < o.x1 && qy > o.y0 && qy < o.y1) return 0.85;
   return 0;
 }
@@ -110,10 +111,16 @@ function sunAt(x: number, y: number, z: number): number {
 /** Directions tried from each spot: many on the walls and floor, where flaws would show, fewer on small things. */
 const SAMPLES = { panel: 72, thing: 30 };
 
-function bake(g: THREE.BufferGeometry, panels: readonly (readonly [number, number])[]): THREE.BufferAttribute {
+/**
+ * The light on every corner, in three parts that the shader weighs by the hour:
+ * from the lamps, from the sky outside, and bounced off the patch of sun.
+ */
+function bake(g: THREE.BufferGeometry, panels: readonly (readonly [number, number])[]): Record<'baked' | 'skylit' | 'sunlit', THREE.BufferAttribute> {
   const p = g.attributes.position;
   const n = g.attributes.normal;
   const out = new Float32Array(p.count * 3);
+  const sky = new Float32Array(p.count * 3);
+  const sun = new Float32Array(p.count * 3);
   const boxes = blockers();
   const count = boxes.length / 6;
 
@@ -168,11 +175,13 @@ function bake(g: THREE.BufferGeometry, panels: readonly (readonly [number, numbe
     const dirs = flat[i] ? many : few;
     const same = seen.get(key);
     if (same !== undefined) {
-      out.copyWithin(i * 3, same * 3, same * 3 + 3);
+      for (const a of [out, sky, sun]) a.copyWithin(i * 3, same * 3, same * 3 + 3);
       continue;
     }
     seen.set(key, i);
     let [red, green, blue] = [0, 0, 0];
+    let [skyR, skyG, skyB] = [0, 0, 0];
+    let [sunR, sunG, sunB] = [0, 0, 0];
     t.set(Math.abs(nn.y) > 0.9 ? 1 : 0, Math.abs(nn.y) > 0.9 ? 0 : 1, 0).cross(nn).normalize();
     b.crossVectors(nn, t);
     for (const [u, v, w] of dirs) {
@@ -189,21 +198,26 @@ function bake(g: THREE.BufferGeometry, panels: readonly (readonly [number, numbe
         // Evening sky above the skyline, warm stone and haze below it.
         const up = Math.max(0, dy);
         const west = Math.max(0, -dx) ** 2;
-        red += dy > -0.03 ? 0.62 + 0.7 * west - 0.2 * up : 0.34;
-        green += dy > -0.03 ? 0.64 + 0.25 * west - 0.06 * up : 0.29;
-        blue += dy > -0.03 ? 0.76 - 0.1 * west + 0.1 * up : 0.27;
+        skyR += dy > -0.03 ? 0.62 + 0.7 * west - 0.2 * up : 0.34;
+        skyG += dy > -0.03 ? 0.64 + 0.25 * west - 0.06 * up : 0.29;
+        skyB += dy > -0.03 ? 0.76 - 0.1 * west + 0.1 * up : 0.27;
         continue;
       }
       // Light that bounces off whatever is there: brightest where the sun lies.
-      const sunny = sunAt(hx - dx * 0.02, hy - dy * 0.02, hz - dz * 0.02) > 0 && cast(hx - dx * 0.02, hy - dy * 0.02, hz - dz * 0.02, SUN_DIRECTION.x, SUN_DIRECTION.y, SUN_DIRECTION.z, 30) >= 30 ? 1 : 0;
+      const sunny = sunAt(hx - dx * 0.02, hy - dy * 0.02, hz - dz * 0.02) > 0 && cast(hx - dx * 0.02, hy - dy * 0.02, hz - dz * 0.02, START_SUN.x, START_SUN.y, START_SUN.z, 30) >= 30 ? 1 : 0;
       const low = hy < HOME.floor + 0.05 ? 1 : 0;
       const lamp = 0.055 + 0.035 * (1 - Math.min(1, Math.abs(hy - HOME.floor - 1.6) / 3));
-      red += lamp * 1.25 + sunny * (low ? 0.36 : 0.62);
-      green += lamp * 0.95 + sunny * (low ? 0.17 : 0.4);
-      blue += lamp * 0.68 + sunny * (low ? 0.07 : 0.22);
+      red += lamp * 1.25;
+      green += lamp * 0.95;
+      blue += lamp * 0.68;
+      sunR += sunny * (low ? 0.36 : 0.62);
+      sunG += sunny * (low ? 0.17 : 0.4);
+      sunB += sunny * (low ? 0.07 : 0.22);
     }
     const k = Math.PI / dirs.length;
     [red, green, blue] = [red * k, green * k, blue * k];
+    sky.set([skyR * k, skyG * k, skyB * k], i * 3);
+    sun.set([sunR * k, sunG * k, sunB * k], i * 3);
     for (const l of LAMPS) {
       const [lx, ly, lz] = [l.x - x, HOME.floor + l.y - y, HOME.z1 - l.d - z];
       const d2 = lx * lx + ly * ly + lz * lz;
@@ -218,7 +232,7 @@ function bake(g: THREE.BufferGeometry, panels: readonly (readonly [number, numbe
     }
     out.set([red, green, blue], i * 3);
   }
-  return new THREE.BufferAttribute(out, 3);
+  return { baked: new THREE.BufferAttribute(out, 3), skylit: new THREE.BufferAttribute(sky, 3), sunlit: new THREE.BufferAttribute(sun, 3) };
 }
 
 // ---------------------------------------------------------------------------
@@ -270,12 +284,10 @@ vec3 print(vec2 uv, float seed) {
 function roomMaterial(maps: ShadeMaps): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true });
   m.onBeforeCompile = (shader) => {
-    shader.uniforms.citySunMap = { value: maps.sun };
-    shader.uniforms.cityCanyonMap = { value: maps.canyon };
-    shader.uniforms.cityRect = { value: maps.rect };
-    shader.vertexShader = `attribute vec2 look;\nattribute vec3 baked;\nvarying vec2 vLook;\nvarying vec3 vBaked;\nvarying vec2 vAt;\n${shader.vertexShader}`.replace(
+    Object.assign(shader.uniforms, shadeUniforms(maps));
+    shader.vertexShader = `attribute vec2 look;\nattribute vec3 baked;\nattribute vec3 skylit;\nattribute vec3 sunlit;\nuniform vec3 cityAir;\nuniform vec3 cityBeam;\nuniform float cityNight;\nvarying vec2 vLook;\nvarying vec3 vBaked;\nvarying vec2 vAt;\n${shader.vertexShader}`.replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\nvLook = look; vBaked = baked; vAt = uv;',
+      '#include <begin_vertex>\nvLook = look; vAt = uv;\nvBaked = baked * (1.0 - 0.25 * cityNight) + skylit * cityAir + sunlit * cityBeam;',
     );
     const lights = THREE.ShaderChunk.lights_fragment_begin.replace(
       'getDirectionalLightInfo( directionalLight, directLight );',
@@ -400,7 +412,7 @@ function roomMaterial(maps: ShadeMaps): THREE.MeshStandardMaterial {
         '#include <lights_fragment_maps>',
         /* glsl */ `#include <lights_fragment_maps>
         iblIrradiance = vec3(0.0);
-        irradiance = vBaked * 1.6;
+        irradiance = vBaked * 1.6 + cityGlare(cityPos, homeNormal);
         // Reflections: the bright windows, or the dim room.
         vec3 bounced = normalize((vec4(reflect(-geometryViewDir, normal), 0.0) * viewMatrix).xyz);
         radiance = homeMirror(cityPos, bounced, material.roughness, vBaked);
@@ -418,6 +430,7 @@ function glassMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
+    uniforms: { ...LIGHT },
     vertexShader: /* glsl */ `
       varying vec3 vWorld;
       varying vec3 vN;

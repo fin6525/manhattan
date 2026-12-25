@@ -267,7 +267,7 @@ const paintOnly = <T extends THREE.Material>(m: T): T => {
   const inner = m.onBeforeCompile;
   m.onBeforeCompile = (shader, gl) => {
     inner.call(m, shader, gl);
-    shader.vertexShader = shader.vertexShader.replace(
+    shader.vertexShader = `varying float vLights;\n${shader.vertexShader}`.replace(
       '#include <color_vertex>',
       `#include <color_vertex>
       #ifdef USE_INSTANCING_COLOR
@@ -277,7 +277,16 @@ const paintOnly = <T extends THREE.Material>(m: T): T => {
   };
   return m;
 };
-const LAMPLIGHT = 'totalEmissiveRadiance += max(vColor.rgb - 1.4, 0.0) * 0.55;';
+const LAMPLIGHT = /* glsl */ `
+#ifdef IS_CAR
+  float cityGlow = vLights * (0.55 + 1.5 * cityNight);
+#else
+  // Street lamps are the only white light among these, and are off by day.
+  float cityGlow = step(1.4, min(vColor.r, vColor.g)) > 0.0 ? 0.1 + 2.6 * smoothstep(0.25, 0.75, cityNight) : 0.55 + 0.4 * cityNight;
+#endif
+totalEmissiveRadiance += max(vColor.rgb - 1.4, 0.0) * cityGlow;
+`;
+const CAR_LIGHTS = 'varying float vLights;';
 /** Car windows are the only bluish black there is: make them shine. */
 export const CAR_GLASS = 'if (vColor.b - vColor.r > 0.012 && vColor.b < 0.08) { roughnessFactor = 0.06; metalnessFactor = 0.55; }';
 
@@ -288,7 +297,8 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
   const finish = (kind: Finish, from: number, to: number) => {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: kind === 'paint' ? 0.32 : 0.9, metalness: kind === 'paint' ? 0.25 : 0 });
     m.defines = { ...m.defines, LOD_FROM: from.toFixed(1), LOD_TO: to.toFixed(1) };
-    if (kind === 'paint') return paintOnly(cityLit(m, maps, 'parked', { vertex: LOD_VERTEX, detail: LAMPLIGHT + CAR_GLASS }));
+    if (kind === 'paint') m.defines.IS_CAR = '';
+    if (kind === 'paint') return paintOnly(cityLit(m, maps, 'parked', { vertex: `vLights = 0.0;\n${LOD_VERTEX}`, declarations: CAR_LIGHTS, detail: LAMPLIGHT + CAR_GLASS }));
     return kind === 'leaves'
       ? cityLit(m, maps, 'leaves', { vertex: LOD_VERTEX, declarations: LEAF_NOISE, detail: LEAF_DETAIL })
       : cityLit(m, maps, 'prop', { vertex: LOD_VERTEX, detail: LAMPLIGHT });
@@ -401,8 +411,8 @@ export function buildProps(plan: CityPlan, maps: ShadeMaps, traffic: Traffic): P
   shadow.customProgramCacheKey = () => 'city-traffic-shadow';
   const paintFor = (from: number, to: number) => {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.25 });
-    m.defines = { ...m.defines, LOD_FROM: from.toFixed(1), LOD_TO: to.toFixed(1), ...(from > 0 ? { SHIFTED: '' } : {}) };
-    return driving(paintOnly(cityLit(m, maps, 'traffic', { vertex: DRIVE_VERTEX + DRIVE_LOD, detail: LAMPLIGHT + CAR_GLASS })));
+    m.defines = { ...m.defines, LOD_FROM: from.toFixed(1), LOD_TO: to.toFixed(1), IS_CAR: '', ...(from > 0 ? { SHIFTED: '' } : {}) };
+    return driving(paintOnly(cityLit(m, maps, 'traffic', { vertex: `vLights = drive.x == 0.0 ? 0.0 : 1.0;\n${DRIVE_VERTEX + DRIVE_LOD}`, declarations: CAR_LIGHTS, detail: LAMPLIGHT + CAR_GLASS })));
   };
   const nearPaint = paintFor(0, NEAR_CAR);
   const farPaint = paintFor(NEAR_CAR, 1000);

@@ -129,6 +129,48 @@ body {
   margin-top: 5px;
 }
 
+/* ---- where a rocket would go ---- */
+
+#crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+
+.playing #crosshair.on {
+  opacity: 0.55;
+}
+
+#crosshair::after {
+  content: "";
+  position: absolute;
+  inset: -12px;
+  border: 2px solid #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25);
+  opacity: 0;
+  transform: scale(1.5);
+  transition: opacity 0.12s, transform 0.12s;
+}
+
+.playing #crosshair.on.up {
+  opacity: 0.95;
+}
+
+#crosshair.on.up::after {
+  opacity: 0.85;
+  transform: none;
+}
+
 /* ---- what the keys would do right now ---- */
 
 #hint {
@@ -849,6 +891,21 @@ legend {
   font-size: calc(var(--pad) * 0.18);
 }
 
+#pads :is(#pad-rocket) {
+  right: calc(var(--right) + var(--reach) + var(--pad) * 0.14);
+  bottom: calc(var(--low) + var(--pad) * 1.24);
+  width: calc(var(--pad) * 0.72);
+  height: calc(var(--pad) * 0.72);
+  font-size: calc(var(--pad) * 0.165);
+  border-color: #ff9a4a;
+  background: rgb(150 62 8 / 0.62);
+}
+
+/* The words make room for it. */
+.touch.armed #hint {
+  bottom: calc(var(--low) + var(--pad) * 2.08);
+}
+
 #pads button[data-key].held {
   color: #0c1114;
   text-shadow: none;
@@ -929,6 +986,10 @@ legend {
 
 #tools .fat {
   stroke-width: 3.6;
+}
+
+#tool-view:not(.off) {
+  background: rgb(0 105 78 / 0.85);
 }
 
 #tool-sound:not(.off) .no,

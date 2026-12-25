@@ -56,6 +56,10 @@ export class Vehicle {
   wheelsDown = 0;
   /** 0 = fine, 1 = a wreck. It still drives. */
   damage = 0;
+  /** Burnt out: it only rolls from now on. */
+  wrecked = false;
+  /** Seconds until it blows up, or -1. */
+  fuse = -1;
   /** Fastest tyre slide right now, in m/s, for smoke and squeal. */
   slide = 0;
   /** Along the car's nose, in m/s. */

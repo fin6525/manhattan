@@ -1,3 +1,4 @@
+import { clockFace } from '../city/daylight';
 import { onTouching, touching } from '../device';
 import { PlayerController } from '../player/PlayerController';
 
@@ -8,7 +9,7 @@ const el = <T extends HTMLElement>(id: string): T => {
 };
 
 /** The keys that the hints name, as key codes. */
-const CODES: Record<string, string> = { E: 'KeyE', Q: 'KeyQ', R: 'KeyR', X: 'KeyX' };
+const CODES: Record<string, string> = { E: 'KeyE', Q: 'KeyQ', R: 'KeyR', X: 'KeyX', F: 'KeyF', V: 'KeyV' };
 
 export type Prompt = 'start' | 'paused' | 'lost' | 'none';
 
@@ -28,6 +29,8 @@ export class Hud {
   private readonly rush = el('rush');
   private readonly muted = el('muted');
   private readonly hint = el('hint');
+  private readonly clock = el('clock');
+  private told = '';
   private hinted = '';
   private dead = false;
   private shown = 0;
@@ -90,12 +93,14 @@ export class Hud {
     this.hint.hidden = !hints.length;
   }
 
-  update(dt: number, p: PlayerController): void {
+  update(dt: number, p: PlayerController, hour: number): void {
     // Metres per second to miles per hour. Eased, so the digits can be read.
     this.shown += (p.speed * 2.23694 - this.shown) * Math.min(1, dt * 12);
     const speed = String(Math.round(this.shown));
     const altitude = String(Math.max(0, Math.round(p.altitude)));
     const state = p.indoors ? 'HOME' : p.state === 'GROUND' ? (p.onStreet ? 'STREET' : 'ROOF') : p.state === 'DRIVE' ? 'DRIVING' : p.state;
+    const time = clockFace(hour);
+    if (time !== this.told) this.clock.textContent = this.told = time;
     const line = `${speed} ${altitude} ${state}`;
     if (line !== this.last) {
       this.last = line;

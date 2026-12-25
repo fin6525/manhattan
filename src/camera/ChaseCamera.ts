@@ -1,4 +1,4 @@
-import { PerspectiveCamera, Vector3 } from 'three';
+import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { BODY, MOVE, tuning } from '../config';
 import { ColliderWorld, SMALL, makeRayHit } from '../physics/colliders';
 import { UP, angleDelta, clamp, damp, lerp, rightOf, smoothstep, yawForward } from '../physics/math';
@@ -6,7 +6,9 @@ import { PlayerController } from '../player/PlayerController';
 
 /**
  * Follows from behind. The mouse sets the direction; everything else (lag, pull
- * back, widening view, banking) comes from how the player is moving.
+ * back, widening view, banking) comes from how the player is moving. In first
+ * person it sits in the player's head instead, on foot and at the wheel; swinging
+ * and climbing always go back to the view from behind.
  */
 export class ChaseCamera {
   readonly camera = new PerspectiveCamera(tuning.fov, 1, 0.12, 5200);
@@ -14,6 +16,18 @@ export class ChaseCamera {
   pitch = -0.1;
   /** Distance from the camera to the player's chest. */
   gap = 5;
+  /** The player wants first person wherever it is possible. */
+  first = false;
+  /** 0 = behind the player, 1 = in their head. */
+  inside = 0;
+  /** Where the eyes are, and how the car around them is turned. Set before `update`. */
+  readonly eyes = new Vector3();
+  car: Quaternion | null = null;
+  private wasFacing = 0;
+  private wasDriving = false;
+  private readonly tilt = new Quaternion();
+  private readonly q = new Quaternion();
+  private readonly q2 = new Quaternion();
 
   private idle = 0;
   private boom = 4.5;
@@ -44,7 +58,8 @@ export class ChaseCamera {
     this.idle = 0;
     this.open = 1;
     this.bank = this.tip = this.kick = this.shake = this.turn = 0;
-    this.lastHeading = yaw;
+    this.lastHeading = this.wasFacing = yaw;
+    this.tilt.identity();
   }
 
   /** Turns the view. Pixels of mouse travel. */
@@ -71,11 +86,25 @@ export class ChaseCamera {
     const flat = Math.hypot(p.vel.x, p.vel.z);
     const airborne = p.state === 'SWING' || p.state === 'AIR' || p.state === 'ZIP';
     const driving = p.state === 'DRIVE';
+    const rolling = p.state === 'GROUND' && p.recovery > 0 && p.recoveryKind === 'roll';
+    const hop = p.state === 'AIR' && this.inside > 0 && !p.diving && p.airTime < 1.5;
+    const within = this.first && (driving || (p.state === 'GROUND' && !rolling) || p.footing || hop) && p.vaultProgress === null;
+    this.inside = clamp(this.inside + (within ? dt : -dt) / 0.3, 0, 1);
+    const inside = smoothstep(this.inside, 0, 1);
 
     // Hands off the mouse, the view drifts round to the direction of travel, or
     // to the line of the street if that is close. Swings steer towards the view,
     // so this alone keeps you in the canyon, even playing from the keyboard only.
-    if (driving) {
+    const facing = Math.atan2(p.heading.x, p.heading.z);
+    if (driving && within) {
+      // Turns with the car, and looks ahead again when the mouse rests.
+      if (this.wasDriving) this.yaw += angleDelta(this.wasFacing, facing);
+      if (this.idle > 1.1 && flat > 2) {
+        const ease = smoothstep(this.idle, 1.1, 2);
+        this.yaw += angleDelta(this.yaw, facing) * damp(3 * ease, dt);
+        this.pitch += (-0.05 - this.pitch) * damp(2 * ease, dt);
+      }
+    } else if (driving) {
       // Behind the car as soon as the mouse rests, and looking back when reversing.
       const along = p.vel.x * p.heading.x + p.vel.z * p.heading.z;
       if (this.idle > 0.7 && flat > 1.5) {
@@ -95,6 +124,9 @@ export class ChaseCamera {
       this.pitch += (-0.1 - this.pitch) * damp(ease * 0.45, dt);
     }
 
+    this.wasFacing = facing;
+    this.wasDriving = driving;
+
     // The pivot trails the player a little, so speed is something you can see.
     chest.copy(at);
     chest.y += driving ? 0.95 : BODY.chest;
@@ -108,7 +140,7 @@ export class ChaseCamera {
     if (lag > 2.4) pivot.copy(chest).addScaledVector(this.ray, 2.4 / lag);
 
     // Tip down into falls and up out of swings.
-    const tip = grounded ? 0 : clamp(p.vel.y * 0.0055, -0.24, 0.1);
+    const tip = grounded || within ? 0 : clamp(p.vel.y * 0.0055, -0.24, 0.1);
     this.tip = lerp(this.tip, tip, damp(2.4, dt));
     const pitch = clamp(this.pitch + this.tip, -1.45, 1.2);
     yawForward(this.yaw, dir);
@@ -134,14 +166,16 @@ export class ChaseCamera {
     if (this.open > open + 0.04) this.open = open + 0.04;
     camera.position.copy(chest).addScaledVector(this.ray, reach * this.open);
     camera.position.y = Math.max(camera.position.y, world.groundAt(camera.position.x, camera.position.z, camera.position.y + 1.2) + 0.3);
+    if (inside > 0) camera.position.lerp(this.eyes, inside);
     this.gap = camera.position.distanceTo(chest);
 
     // Shake from hard landings, and a tremor at very high speed.
     this.shake = Math.max(0, this.shake - dt * 1.9);
     const tremor = this.shake * this.shake * 0.5 + 0.018 * smoothstep(speed, 46, 80);
     const t = this.time * 34;
-    camera.position.addScaledVector(right, Math.sin(t * 1.1) * tremor);
-    camera.position.y += Math.sin(t * 1.37 + 1) * tremor;
+    const jitter = tremor * (1 - 0.7 * inside);
+    camera.position.addScaledVector(right, Math.sin(t * 1.1) * jitter);
+    camera.position.y += Math.sin(t * 1.37 + 1) * jitter;
 
     // Bank into turns, and lean towards the web.
     const headingYaw = Math.atan2(p.heading.x, p.heading.z);
@@ -157,12 +191,23 @@ export class ChaseCamera {
     }
     this.bank = lerp(this.bank, clamp(bank, -0.17, 0.17), damp(4, dt));
 
-    camera.up.copy(UP).addScaledVector(right, this.bank);
+    camera.up.copy(UP).addScaledVector(right, this.bank * (1 - inside));
+    if (inside > 0 && this.car) {
+      // The view leans and pitches with the car, but not with every pebble.
+      this.q.setFromAxisAngle(UP, facing).invert();
+      this.q.premultiply(this.car);
+      this.tilt.slerp(this.q, damp(16, dt));
+      this.q2.identity().slerp(this.tilt, inside);
+      camera.up.applyQuaternion(this.q2);
+      dir.applyQuaternion(this.q2);
+    } else this.tilt.identity();
     camera.lookAt(this.ray.copy(camera.position).add(dir));
 
     // A wider view as you speed up is most of the sensation of speed.
     this.kick = Math.max(0, this.kick - dt * 2.6);
-    const wide = 25 * smoothstep(speed, 13, MOVE.diveTerminalSpeed * 0.78) + 7 * this.kick;
+    const wide = 25 * smoothstep(speed, 13, MOVE.diveTerminalSpeed * 0.78) * (1 - 0.35 * inside) + 7 * this.kick;
+    // Close enough to see your own hands on the wheel.
+    camera.near = lerp(0.12, 0.07, inside);
     // Held upright, a phone would show a slit: open up until the sides are wide enough.
     const upright = (2 * Math.atan(0.47 / camera.aspect) * 180) / Math.PI;
     const fov = Math.min(118, Math.max(tuning.fov, Math.min(92, upright)) + wide);

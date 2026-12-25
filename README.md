@@ -2,7 +2,7 @@
 
 **Play it now: <https://fin6525.github.io/manhattan/>** (on a computer, iPhone or iPad)
 
-An original open-city game for the browser. Wake up in your own apartment on the 32nd floor, walk out onto the terrace and jump. Swing between buildings on real rope physics, climb them by hand, take any car for a drive, crash it, or throw a web at one and pull it up to your roof. Then race the clock: six new challenges wait around the city every time you load the game. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
+An original open-city game for the browser. Wake up in your own apartment on the 32nd floor, walk out onto the terrace and jump. Swing between buildings on real rope physics, climb them by hand, take any car for a drive, crash it, blow it up with the rocket launcher on your back, or throw a web at one and pull it up to your roof. The sun moves, sets and comes back up, and at night the city lights its windows, shops, street lamps and headlights. Race the clock, too: six new challenges wait around the city every time you load the game. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
 
 ## Run it on your own computer
 
@@ -36,6 +36,8 @@ Use your normal browser, not VS Code's built-in preview, because the preview can
 | **Mouse** | Look and aim. The arrow keys work too, for playing on a trackpad. |
 | **E** | Get in or out of the car next to you, change clothes at the wardrobe, take the lift at your front door or at the street door. Start a challenge. The bottom of the screen says what it would do. |
 | **Q** or click | Throw a web at the car in the orange brackets. It comes to you, up the side of a building if need be. Press again to let go. |
+| **F** or right click | Fire the rocket launcher at whatever is behind the dot in the middle of the picture. Hold it down to keep firing. Not indoors, and not at the wheel. |
+| **V** | First person, on foot and in cars. Swinging, climbing and rolling go back to the view from behind for as long as they last. |
 | **M** | Map. Click a spot, or pick a place from the list, to go there. The game waits while it is open. |
 | **R** | Go home. In a challenge: back to the last ring |
 | **X** | Give up a challenge |
@@ -54,9 +56,10 @@ The on-screen controls appear by themselves on a touch screen. They press the sa
 | **Swing** (**Brake** in a car) | **Space** | Hold to swing, let go to launch, tap to zip. In a car, the handbrake. |
 | **Dive** (**Sprint** on the ground, **Let go** on a wall) | **Shift** | |
 | **Horn**, in a car | **H** | |
+| **Rocket** | **F** | Fires at the dot in the middle |
 | White buttons with words | **E**, **Q**, **R**, **X** | Get in, Pull this car, Start, Back to the last ring, Give up. They show up when there is something to do. You can also tap the car in the brackets. |
 | Small map | **M** | Opens the big map. Tap or slide to a spot, then **Go here**. |
-| Buttons at the top right | **R**, **N**, **T**, **Esc** | Home, sound, tuning, pause |
+| Buttons at the top right | **R**, **V**, **N**, **T**, **Esc** | Home, first person, sound, tuning, pause |
 
 It plays upright or sideways; sideways shows more. For the full screen, tap **Share** in Safari, then **Add to Home Screen**, and open it from there. No sound? Check that the iPhone is not on silent.
 
@@ -71,6 +74,10 @@ It plays upright or sideways; sideways shows more. For the full screen, tap **Sh
 | Cab | 4.5 s | 94 mph | |
 | SUV | 4.7 s | 93 mph | |
 | Van | 6.2 s | 83 mph | Heaviest: wins most arguments |
+
+**Explosions:** a rocket blows up any car it hits. So does a crash that is hard enough: running into a wall at about 40 mph, or into another car at a combined 50. A battered car goes off sooner, a car right next to an explosion goes off too, and in a challenge yours can take more. If you are in it you are thrown clear; there is no health to lose. A blast also throws you about, which makes a rocket at your feet a way up.
+
+**Day and night:** a day lasts 30 minutes and starts at 15:37. The time is under the speed in the corner. The tuning drawer sets **Time of day** and **Length of a day**, or stops the clock (**Time passes by itself**).
 
 **Home:** you start in the apartment, and R or **Home** on the map takes you back. Walk in and out through the terrace doors, or use the lift: the street door is under the canopy at the south end of the park. A green house marks it on the maps, and an orange square marks the last car you drove.
 
@@ -116,15 +123,19 @@ src/
   audio/
     CityAudio.ts         wind, traffic, engines, crashes, horns, sirens, birds, web sounds
   camera/
-    ChaseCamera.ts       lag, banking, speed-based field of view, push-in
+    ChaseCamera.ts       lag, banking, speed-based field of view, first person
   cars/
     kinds.ts             the five kinds of car: outline, weight, power, grip
     model.ts             car bodies stretched over those outlines
     Vehicle.ts           one loose car: springs, tyres, walls, posts
-    Fleet.ts             getting in, crashes between cars, pulling cars with webs
-    FleetView.ts         drawing loose cars and denting them
+    Fleet.ts             getting in, crashes, explosions, pulling cars with webs
+    FleetView.ts         drawing loose cars, denting and burning them
     poles.ts             lamp posts and traffic lights that topple
-    effects.ts           smoke, sparks, broken glass, tyre marks
+    effects.ts           smoke, fire, sparks, broken glass, tyre marks
+  rocket/
+    launcher.ts          the launcher and its rockets, as shapes
+    Rockets.ts           rockets in flight, and what they hit
+    Explosions.ts        fireball, flash, debris, scorch marks
   challenges/
     courses.ts           draws up six new courses: routes, rings, medal times
     Challenges.ts        the rules: countdown, rings in order, medals
@@ -134,7 +145,10 @@ src/
     buildings.ts         plan to merged geometry, in chunks
     materials.ts         facade shaders: reflections, rooms behind windows
     textures.ts          all textures, painted on canvases
-    atmosphere.ts        sky, fog, sun, and the baked city-wide shadows
+    daylight.ts          the clock: where the sun and moon are, and the colour of everything
+    atmosphere.ts        sky, fog, and how every surface is lit
+    sunmap.ts            city-wide shadows that follow the sun
+    nightlights.ts       halos round lamps and headlights, pools of light on the road
     traffic.ts           cars that follow each other, brake and queue
     home.ts              the apartment's plan: walls, windows, lamps, furniture
     furniture.ts         everything in it, piece by piece
@@ -146,6 +160,7 @@ src/
     Wardrobe.ts          the clothes menu
     RaceHud.ts           the timer, medals and big words
     TouchControls.ts     the stick and buttons for phones and tablets
+    SpeedLines.ts        streaks round the edge of the picture at speed
     Hud.ts  Reticle.ts  CarMarker.ts  TuningPanel.ts  DebugView.ts
 public/                  the icon and name for the Home Screen
 .github/workflows/
@@ -158,7 +173,8 @@ public/                  the icon and name for the Home Screen
 
 There are no animation files. `moves.ts` describes each movement as a pose worked out from a few numbers, and `rig.ts` makes them feel like one body:
 
-- **Feet and hands hold on to the world.** A planted foot travels back at exactly the speed the ground does, and a gripping hand stays where it gripped. The legs and arms are then solved to reach those points, so nothing skates. Walking, jogging and sprinting are one gait whose stride, contact time and lean change with speed.
+- **Feet and hands hold on to the world.** A planted foot travels back at exactly the speed the ground does, and a gripping hand stays where it gripped. The legs and arms are then solved to reach those points, so nothing skates. Walking, jogging and sprinting are one gait whose stride, contact time and lean change with speed (`GAIT` in `moves.ts`).
+- **Heel, sole, toe.** A foot lands on its heel, rolls flat and leaves over the ball. In a run it is folded up behind the body and swung through under the hips. The hips drop on the free side and turn with the leg, the shoulders answer a moment later, the forearms later still, and the neck undoes all of it so that the eyes stay level. No two steps are quite the same size.
 - **Momentum carries over.** When the movement changes, the gap between the old pose and the new one, and the speed every joint had, are kept and eased away. Hands, feet and head let go last, which is what makes a change look loose instead of switched.
 - **Weight.** The body turns on a spring, the knees take up landings, and in the air the limbs trail behind sudden changes of speed.
 
@@ -166,12 +182,15 @@ There are no animation files. `moves.ts` describes each movement as a pose worke
 
 - **Most cars are cheap.** Over six thousand are parked or driving. The parked ones are only a picture and a box; the moving ones follow the car ahead, brake for you and for wrecks, queue, and hoot when they have waited too long.
 - **Until something happens.** When you get into a car, web it or hit it, that car leaves the crowd and becomes a `Vehicle`: a rigid body on four springs, with grip for each tyre. At most 26 are loose at once. Wrecks far away are tidied up and go back to their place in the traffic.
-- **Crashes** are settled corner against body, by weight. A hard knock pushes the metal in around the spot that was hit, breaks lamps and cracks glass. Everything still drives, however bad it looks. Lamp posts and traffic lights topple; trees do not. A car on its roof rolls itself back over.
+- **Crashes** are settled corner against body, by weight. A hard knock pushes the metal in around the spot that was hit, breaks lamps and cracks glass. Everything still drives, however bad it looks, until it blows up. Lamp posts and traffic lights topple; trees do not. A car on its roof rolls itself back over.
 - **Webs on cars.** A pulled car goes straight up the front of the building until nothing is in the way, then in over the edge, to a flat place beside you that it fits in. With no such place it hangs on the web until you let go.
 
-## How the apartment is lit
+## How the light works
 
-At start-up every corner of every surface looks out in dozens of directions and adds up what it sees: the evening sky through the windows, sunlight on the floor, the lamps. That gives soft shadows for free while you play. The sunbeams through the window bars are worked out live, so your own shadow falls through them.
+- **The clock** (`daylight.ts`) puts the sun where it would stand over New York in early October, and a full moon opposite. From the height of the sun it blends between six looks: night, two kinds of dusk, sunset, late afternoon and noon. One set of numbers feeds every shader, so sky, fog, reflections and lamps always agree.
+- **Shadows of buildings** come from one picture of the ground plan that says, for every square metre, above which height you are in the sun. When the sun has moved a little, the graphics chip draws a new one, spread over about half a second: each pass looks twice as far towards the sun as the last, so ten passes cover a kilometre.
+- **At night** a second picture, worked out once at start-up, holds the light that 2,200 street lamps and all the shop windows throw on the ground. That is one lookup for each pixel, however many lamps there are. Rooms light up one by one as it gets dark, whole floors at a time in offices, and go out again after eleven. Only explosions and the headlights of your own car are real, moving lights.
+- **The apartment:** at start-up every corner of every surface looks out in dozens of directions and adds up what it sees, in three parts: the lamps, the sky through the windows, and sunlight on the floor. The clock then mixes those three. The beams through the window bars are worked out live, so your own shadow falls through them.
 
 ## How the rope works
 
@@ -209,7 +228,8 @@ Tick **Show web search and rope** in the drawer to watch it: dots are the offers
 - **Challenges:** lengths, ring sizes (`RADIUS`) and medal times (`timesFor`) are in `src/challenges/courses.ts`.
 - **More clothes:** add a name to `CHOICES` in `src/player/outfit.ts` and its shape to `src/player/body.ts`. The menu picks it up by itself.
 - **A different city:** change `CITY_SEED` in `src/city/City.ts`. The starting tower and the first few corners stay put; those are placed by hand (`OPENING` in `layout.ts`) so the first swing always works.
-- **Light:** `SUN_SLOPE` (sun height) and the colours in `citySky()` are at the top of `src/city/atmosphere.ts`.
+- **Light:** the six looks are the `LOOKS` table in `src/city/daylight.ts`, with the starting time (`START_HOUR`) above it.
+- **Explosions:** how hard a hit has to be is `BLOW` in `src/cars/Fleet.ts`, next to how far a blast reaches.
 
 ## The website
 

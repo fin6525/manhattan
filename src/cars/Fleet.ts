@@ -2,9 +2,9 @@ import { Vector3 } from 'three';
 import { CityPlan, Spot } from '../city/layout';
 import { Obstacle, Traffic } from '../city/traffic';
 import { ColliderWorld, LooseBodies, SMALL, makeRayHit } from '../physics/colliders';
-import { angleDelta, clamp, rightOf, smoothstep, yawForward } from '../physics/math';
+import { UP, angleDelta, clamp, rightOf, smoothstep, yawForward } from '../physics/math';
 import { Kind, SHAPES, kindOf, paintOf } from './kinds';
-import { Poles } from './poles';
+import { Pole, Poles } from './poles';
 import { CAR_GRAVITY, Vehicle } from './Vehicle';
 
 /** Any car in the city: driving in the traffic, parked, or already loose. */
@@ -20,10 +20,14 @@ export interface Loose {
   spot: Spot;
   from: 'traffic' | 'parked';
   i: number;
+  /** Its lights are on: someone is, or was, driving it. */
+  lit: boolean;
 }
 
 export type FleetEvent =
   | { type: 'crash'; at: Vector3; force: number; mine: boolean }
+  /** Something blew up. `mine`: the car the player was sitting in. */
+  | { type: 'boom'; at: Vector3; normal: Vector3 | null; mine: boolean }
   | { type: 'splash'; at: Vector3; mine: boolean }
   | { type: 'horn'; at: Vector3 }
   | { type: 'alarm'; id: number }
@@ -46,6 +50,16 @@ const MOST = 26;
 const FORGET = 170;
 const REACH = 2.8;
 const TOW_RANGE = 150;
+/**
+ * A hit that changes a car's speed by this much, in m/s, sets it off: a head-on
+ * crash at speed, or a long drop. Another car gives way, so less is enough then,
+ * and a battered car needs up to `WORN` less.
+ */
+const BLOW = { car: 13, wall: 16, floor: 16 };
+const WORN = 4;
+/** Explosions throw things this far away, and set off cars this close. */
+const BLAST = 10;
+const CHAIN = 5.4;
 
 /**
  * Every car that is not simply following its lane. Hundreds of cars are cheap
@@ -60,6 +74,8 @@ export class Fleet implements LooseBodies {
   /** The last one the player sat in is never tidied away. */
   private kept: Loose | null = null;
   hitBody = -1;
+  /** How much more than any other the car the player sits in can take. */
+  tough = 1;
 
   /** Where the last car the player drove stands. */
   get lastDriven(): { x: number; z: number } | null {
@@ -110,7 +126,7 @@ export class Fleet implements LooseBodies {
       this.parkedGone[ref.i] = 1;
       this.onParked(ref.i, false);
     }
-    const item: Loose = { id: this.nextId++, car, spot, from: ref.from, i: ref.i };
+    const item: Loose = { id: this.nextId++, car, spot, from: ref.from, i: ref.i, lit: ref.from === 'traffic' };
     this.loose.push(item);
     if (this.loose.length > MOST) this.dropFarthest(car.pos);
     return item;
@@ -209,7 +225,7 @@ export class Fleet implements LooseBodies {
     }
     for (const l of this.loose) {
       const { car } = l;
-      if (car.vel.lengthSq() > 56) continue;
+      if (car.wrecked || car.vel.lengthSq() > 56) continue;
       const p = car.toLocal(this.a.copy(pos), this.b);
       const s = car.shape;
       if (p.y < -1.4 || p.y > s.h + 1.6) continue;
@@ -279,7 +295,7 @@ export class Fleet implements LooseBodies {
     const item = this.free(ref);
     if (this.towing?.item === item) this.towing = null;
     item.car.towed = false;
-    item.car.driven = true;
+    item.car.driven = item.lit = true;
     item.car.wake();
     this.mine = this.kept = item;
     return item;
@@ -312,7 +328,7 @@ export class Fleet implements LooseBodies {
     const { car } = item;
     car.driven = false;
     car.controls.gas = car.controls.steer = 0;
-    car.controls.handbrake = false;
+    car.controls.handbrake = item.lit = false;
     this.mine = null;
     const s = car.shape;
     this.skip = car;
@@ -497,6 +513,145 @@ export class Fleet implements LooseBodies {
         const at = l.car.toWorld(worst.at.x, worst.at.y, worst.at.z, new Vector3());
         this.events.push({ type: 'crash', at, force: worst.force, mine: l === this.mine });
         if (l.from === 'parked' && l !== this.mine && worst.force > 2.5) this.events.push({ type: 'alarm', id: l.id });
+      }
+      if (worst.force > (BLOW[worst.what] - WORN * l.car.damage) * (l === this.mine ? this.tough : 1)) this.light(l, 0.05);
+    }
+    for (const l of [...this.loose]) {
+      if (l.car.fuse < 0) continue;
+      l.car.fuse -= dt;
+      if (l.car.fuse <= 0) this.explode(l);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Explosions
+  // -------------------------------------------------------------------------
+
+  private light(l: Loose, seconds: number): void {
+    if (!l.car.wrecked && l.car.fuse < 0) l.car.fuse = seconds;
+  }
+
+  /** The first car on a line, and how far away it is. Parked ones count as city walls. */
+  strike(from: Vector3, dir: Vector3, far: number): { ref: CarRef; distance: number } | null {
+    let ref: CarRef | null = null;
+    let near = far;
+    const slab = (o: number, d: number, lo: number, hi: number, span: [number, number]) => {
+      if (Math.abs(d) < 1e-9) {
+        if (o < lo || o > hi) span[0] = Infinity;
+        return;
+      }
+      const [a, b] = [(lo - o) / d, (hi - o) / d];
+      span[0] = Math.max(span[0], Math.min(a, b));
+      span[1] = Math.min(span[1], Math.max(a, b));
+    };
+    const t = this.traffic;
+    for (let i = 0; i < t.count; i++) {
+      if (t.gone[i] || t.drive[i * 2 + 1] < 0.6 || Math.abs(t.spots[i].x - from.x) > far + 3) continue;
+      const k = i * 6;
+      const span: [number, number] = [0, near];
+      slab(from.x, dir.x, t.boxes[k], t.boxes[k + 3], span);
+      slab(from.y, dir.y, t.boxes[k + 1], t.boxes[k + 4], span);
+      slab(from.z, dir.z, t.boxes[k + 2], t.boxes[k + 5], span);
+      if (span[0] < span[1]) [near, ref] = [span[0], { from: 'traffic', i }];
+    }
+    for (const l of this.loose) {
+      const { car } = l;
+      if (l === this.mine || car.pos.distanceTo(from) > far + 4) continue;
+      const o = car.toLocal(from, this.a);
+      const s = car.shape;
+      const span: [number, number] = [0, near];
+      slab(o.x, dir.dot(car.right), -s.w, s.w, span);
+      slab(o.y, dir.dot(car.up), 0, s.h, span);
+      slab(o.z, dir.dot(car.ahead), -s.l, s.l, span);
+      if (span[0] < span[1]) [near, ref] = [span[0], { from: 'loose', i: l.id }];
+    }
+    return ref ? { ref, distance: near } : null;
+  }
+
+  /** A parked car, from the number of its box in the city. */
+  parkedAt(box: number): CarRef | null {
+    const i = box - this.world.parkedFrom;
+    return i >= 0 && i < this.plan.cars.length && !this.parkedGone[i] ? { from: 'parked', i } : null;
+  }
+
+  /** A rocket arrives. `ref` is the car it hit, if any, `way` how it was flying, and `normal` the wall or floor it hit instead. */
+  detonate(at: Vector3, way: Vector3, normal: Vector3 | null, ref: CarRef | null): void {
+    const item = ref ? this.free(ref) : null;
+    if (item) {
+      item.car.vel.addScaledVector(way, 5);
+      if (!item.car.wrecked) return this.explode(item);
+    }
+    this.events.push({ type: 'boom', at: at.clone(), normal, mine: false });
+    this.blast(at, null);
+  }
+
+  private explode(l: Loose): void {
+    const { car } = l;
+    const mine = l === this.mine;
+    car.wrecked = true;
+    l.lit = false;
+    car.fuse = -1;
+    car.damage = 1;
+    car.driven = false;
+    car.controls.gas = car.controls.steer = 0;
+    car.controls.handbrake = false;
+    if (mine) this.mine = null;
+    if (this.kept === l) this.kept = null;
+    if (this.towing?.item === l) this.drop();
+    const at = car.pos.clone();
+    car.wake();
+    car.vel.multiplyScalar(0.55);
+    car.vel.y = Math.max(0, car.vel.y) + 6.5 + Math.random() * 2.5;
+    car.spin.x += (Math.random() - 0.5) * 6;
+    car.spin.y += (Math.random() - 0.5) * 2;
+    car.spin.z += (Math.random() - 0.5) * 6;
+    this.events.push({ type: 'boom', at, normal: null, mine });
+    this.blast(at, l);
+  }
+
+  /** Throws every car nearby, fells posts, and sets off what stands too close. */
+  private blast(at: Vector3, source: Loose | null): void {
+    const close: { ref: CarRef; d: number }[] = [];
+    const look = (ref: CarRef, x: number, z: number) => {
+      const d = Math.hypot(x - at.x, 0.7 - at.y, z - at.z);
+      if (d < BLAST) close.push({ ref, d });
+    };
+    if (at.y < BLAST + 2) {
+      const t = this.traffic;
+      for (let i = 0; i < t.count; i++) if (!t.gone[i] && t.drive[i * 2 + 1] > 0.6 && Math.abs(t.spots[i].x - at.x) < BLAST) look({ from: 'traffic', i }, t.spots[i].x, t.z(i));
+      this.plan.cars.forEach((s, i) => !this.parkedGone[i] && Math.abs(s.x - at.x) < BLAST && look({ from: 'parked', i }, s.x, s.z));
+    }
+    // Never so many that it pushes out the ones already flying.
+    close.sort((p, q) => p.d - q.d);
+    for (const { ref } of close.slice(0, 9)) this.free(ref);
+    for (const l of this.loose) {
+      if (l === source) continue;
+      const { car } = l;
+      const way = new Vector3().subVectors(car.pos, at);
+      const d = way.length();
+      if (d > BLAST + 1) continue;
+      way.y += 1.2 + d * 0.35;
+      way.normalize();
+      const k = (1 - d / (BLAST + 1)) * Math.sqrt(1300 / car.shape.mass);
+      // Off centre, so that it tumbles.
+      const p = car.pos.clone().addScaledVector(car.ahead, (Math.random() - 0.5) * 1.6).addScaledVector(UP, -0.35);
+      car.wake();
+      car.shove(p, way, 13 * k);
+      const s = car.shape;
+      const side = car.toLocal(at, new Vector3());
+      side.set(clamp(side.x, -s.w, s.w), s.h * 0.45, clamp(side.z, -s.l, s.l));
+      car.record(side, way.clone(), 9 * k, 'car');
+      // Yours is spared, or every bad crash would be the end of it.
+      if (d < CHAIN && l !== this.mine) this.light(l, 0.18 + Math.random() * 0.5);
+      if (l.from === 'parked' && l !== this.mine) this.events.push({ type: 'alarm', id: l.id });
+    }
+    const posts = new Set<Pole>();
+    for (const dx of [-5, 0, 5]) for (const dz of [-5, 0, 5]) for (const p of this.poles.near(at.x + dx, at.z + dz, [])) posts.add(p);
+    if (at.y < 9) {
+      for (const p of posts) {
+        const [dx, dz] = [p.x - at.x, p.z - at.z];
+        const d = Math.hypot(dx, dz);
+        if (d < 7 && p.kind !== 'tree') this.poles.topple(p, (dx / (d + 0.1)) * 14, (dz / (d + 0.1)) * 14);
       }
     }
   }

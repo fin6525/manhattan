@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Building, CityPlan, GRID, NORTH, Rect, Tier, WEST, cornice } from './layout';
+import { Building, CityPlan, GRID, NORTH, Rect, Tier, WEST, cornice, hasShops } from './layout';
 import { BuildingMaterial } from './materials';
 import { BAY, BAYS, FacadeKind, SHOP } from './textures';
 
@@ -164,10 +164,9 @@ function addBuilding(b: Building, into: (m: BuildingMaterial) => QuadBuilder): v
   // Soot collects near the street.
   const sooty: Colour = [r * 0.82, g * 0.8, bl * 0.78];
   const stone: Colour = masonry ? [0.56 + r * 0.16, 0.52 + g * 0.16, 0.45 + bl * 0.16] : [0.34 * r + 0.1, 0.34 * g + 0.1, 0.34 * bl + 0.11];
-  const height = b.tiers[b.tiers.length - 1].y1;
 
   b.tiers.forEach((t, i) => {
-    const shops = i === 0 && b.shops && masonry && height < 130;
+    const shops = i === 0 && hasShops(b);
     const bottom = i === 0 ? (shops ? SHOP.height : 0) : t.y0;
     for (let side = 0; side < 4; side++) {
       const across = side < 2 ? t.z1 - t.z0 : t.x1 - t.x0;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LIGHT } from './daylight';
 import { Spot } from './layout';
 
 const PUFFS = 9;
@@ -34,7 +35,7 @@ export class Steam {
       transparent: true,
       depthWrite: false,
       fog: true,
-      uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), time: this.time },
+      uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), ...LIGHT, time: this.time },
       vertexShader: /* glsl */ `
         attribute vec4 base;
         attribute vec2 seed;
@@ -57,7 +58,7 @@ export class Steam {
           gl_Position = projectionMatrix * mvPosition;
           vAt = position.xy * 2.0;
           // Fades in, out, and away when the camera is right inside it.
-          vFade = smoothstep(0.0, 0.12, life) * (1.0 - life) * smoothstep(1.0, 5.0, -mvPosition.z);
+          vFade = smoothstep(0.0, 0.12, life) * (1.0 - life) * smoothstep(3.0, 9.0, -mvPosition.z);
           #include <fog_vertex>
         }`,
       fragmentShader: /* glsl */ `
@@ -70,7 +71,7 @@ export class Steam {
           float wisps = 0.72 + 0.28 * sin(vAt.x * 5.0 + vAt.y * 3.0) * sin(vAt.y * 6.0 - vAt.x * 2.0);
           float a = smoothstep(1.0, 0.0, r) * wisps * vFade * 0.55;
           if (a < 0.004) discard;
-          gl_FragColor = vec4(vec3(0.52, 0.52, 0.56), a);
+          gl_FragColor = vec4(vec3(0.52, 0.52, 0.56) * cityAir + vec3(0.13, 0.095, 0.06) * cityNight, a);
           gl_FragColor.rgb = mix(gl_FragColor.rgb, citySky(normalize(vToPoint)), cityFog(vToPoint));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>

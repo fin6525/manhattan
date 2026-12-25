@@ -9,6 +9,9 @@ export interface TouchState {
   state: string;
   racing: boolean;
   muted: boolean;
+  /** The rocket launcher can be fired. */
+  armed: boolean;
+  first: boolean;
 }
 
 /**
@@ -26,7 +29,9 @@ export class TouchControls {
   private readonly swing = el('pad-swing');
   private readonly dive = el('pad-dive');
   private readonly horn = el('pad-horn');
+  private readonly rocket = el('pad-rocket');
   private readonly sound = el('tool-sound');
+  private readonly view = el('tool-view');
   /** The finger on the stick, and the middle of the stick. */
   private thumb: number | null = null;
   private x0 = 0;
@@ -85,8 +90,8 @@ export class TouchControls {
     this.fingers.clear();
   }
 
-  update({ state, racing, muted }: TouchState): void {
-    const line = `${state} ${racing} ${muted}`;
+  update({ state, racing, muted, armed, first }: TouchState): void {
+    const line = `${state} ${racing} ${muted} ${armed} ${first}`;
     if (line === this.shown) return;
     this.shown = line;
     const driving = state === 'DRIVE';
@@ -94,6 +99,10 @@ export class TouchControls {
     this.dive.textContent = state === 'GROUND' ? 'Sprint' : state === 'WALL' ? 'Let go' : 'Dive';
     this.dive.hidden = driving;
     this.horn.hidden = !driving;
+    this.rocket.hidden = !armed;
+    document.body.classList.toggle('armed', armed);
+    this.view.classList.toggle('off', !first);
+    this.view.setAttribute('aria-pressed', String(first));
     // R means something else during a challenge, and has its own button then.
     el('tool-home').hidden = racing;
     this.sound.classList.toggle('off', muted);

@@ -87,8 +87,13 @@ const back = new Quaternion();
 const at = new Vector3();
 
 /** Two bones from the origin to `to`. `front` is the side a knee points to. */
-function reach(to: Vector3, front: Vector3, a: number, b: number, bend: 1 | -1, upper: Quaternion, lower: Quaternion): void {
-  const d = clamp(to.length(), Math.abs(a - b) + 0.06, (a + b) * 0.998);
+function reach(to: Vector3, front: Vector3, a: number, b: number, bend: 1 | -1, upper: Quaternion, lower: Quaternion, give = 0): void {
+  let d = clamp(to.length(), Math.abs(a - b) + 0.06, a + b + give);
+  // A limb straightens more and more slowly, instead of locking with a snap.
+  const most = (a + b) * 0.998;
+  const easy = most - give;
+  if (give > 0 && d > easy) d = easy + give * (1 - Math.exp((easy - d) / give));
+  d = Math.min(d, most);
   by.copy(to).normalize().negate();
   bz.copy(front).addScaledVector(by, -front.dot(by));
   if (bz.lengthSq() < 1e-6) bz.set(0, 0.01, 1);
@@ -99,6 +104,11 @@ function reach(to: Vector3, front: Vector3, a: number, b: number, bend: 1 | -1, 
   const kneeAngle = Math.PI - Math.acos(clamp((a * a + b * b - d * d) / (2 * a * b), -1, 1));
   upper.setFromRotationMatrix(basis).multiply(tmpQ.setFromAxisAngle(X, -bend * hipAngle));
   lower.setFromAxisAngle(X, bend * kneeAngle);
+}
+
+/** An arm from its shoulder to `to`, with the elbow towards `elbow`, both in the chest's frame. */
+export function bendArm(to: Vector3, elbow: Vector3, upper: Quaternion, fore: Quaternion): void {
+  reach(to, front.copy(elbow).negate(), LIMB.upper, LIMB.fore, -1, upper, fore);
 }
 
 const front = new Vector3();
@@ -115,7 +125,7 @@ export function placeFoot(p: Pose, side: Side, x: number, y: number, z: number, 
   front.set(s * kneeOut, 0, 1).applyQuaternion(back);
   const thigh = p.turn[`leg${side}`];
   const shin = p.turn[`shin${side}`];
-  reach(toTarget, front, LIMB.thigh, LIMB.shin, 1, thigh, shin);
+  reach(toTarget, front, LIMB.thigh, LIMB.shin, 1, thigh, shin, 0.045);
   // Undo everything above the ankle, then set the foot as wanted.
   frame.copy(p.turn.hips).multiply(thigh).multiply(shin).invert();
   p.turn[`foot${side}`].copy(frame).multiply(euler(tmpQ, 0, s * yaw, 0)).multiply(euler(qz, pitch, 0, 0));

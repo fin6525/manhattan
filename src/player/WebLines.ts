@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { inTheAir } from '../city/atmosphere';
 import { clamp, damp, smoothstep } from '../physics/math';
 
 const RINGS = 26;
@@ -34,7 +35,7 @@ class Strand {
       }
     }
     g.setIndex(idx);
-    this.material = new THREE.MeshBasicMaterial({ color: 0xf4f6f8, transparent: true, side: THREE.DoubleSide });
+    this.material = inTheAir(new THREE.MeshBasicMaterial({ color: 0xf4f6f8, transparent: true, side: THREE.DoubleSide }));
     this.mesh = new THREE.Mesh(g, this.material);
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
@@ -163,9 +164,9 @@ export class WebLines {
     }
     const geometry = splatGeometry();
     for (let i = 0; i < POOL; i++) {
-      const material = new THREE.MeshBasicMaterial({
+      const material = inTheAir(new THREE.MeshBasicMaterial({
         color: 0xf4f6f8, transparent: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-      });
+      }));
       const mesh = new THREE.Mesh(geometry, material);
       mesh.visible = false;
       this.group.add(mesh);

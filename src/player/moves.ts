@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { Quaternion, Vector3 } from 'three';
 import { BODY } from '../config';
 import { clamp, lerp, smoothstep } from '../physics/math';
 import { ANKLE, Joint, Pose, Side, placeFoot, placeHand } from './rig';
@@ -116,7 +116,7 @@ const SIDES: readonly Side[] = ['L', 'R'];
 const drift = (t: number, seed: number) => (Math.sin(t + seed * 5.1) + Math.sin(t * 1.63 + seed * 2.3) * 0.7 + Math.sin(t * 2.71 + seed) * 0.4) / 2.1;
 
 /** Reads a small table of values against speed. */
-const SPEEDS = [0, 1.5, 3.5, 8, 13, 22];
+const SPEEDS = [0, 1.5, 3.5, 6.8, 13, 22];
 function at(v: number, row: readonly number[]): number {
   let i = 0;
   while (i < SPEEDS.length - 2 && v > SPEEDS[i + 1]) i++;
@@ -126,23 +126,62 @@ function at(v: number, row: readonly number[]): number {
 
 const GAIT = {
   /** Metres covered by a left and a right step together. */
-  cycle: [0.95, 1.2, 2.1, 3.9, 5.3, 7.6],
+  cycle: [0.95, 1.5, 2.5, 3.95, 6.3, 9],
   /** Share of the cycle a foot is on the ground. Under a half there is a moment of flight. */
-  duty: [0.64, 0.6, 0.38, 0.215, 0.155, 0.11],
+  duty: [0.66, 0.62, 0.345, 0.232, 0.132, 0.1],
   /** How much of a step is ahead of the body. */
-  ahead: [0.5, 0.5, 0.45, 0.4, 0.38, 0.36],
-  lift: [0.05, 0.08, 0.2, 0.42, 0.52, 0.55],
-  crouch: [0.012, 0.03, 0.05, 0.066, 0.075, 0.075],
-  bob: [0.004, 0.016, 0.034, 0.04, 0.04, 0.035],
-  lean: [0, 2.5, 7, 12, 17, 20],
-  arms: [3, 21, 32, 46, 58, 62],
-  elbow: [16, 22, 62, 88, 96, 98],
-  twist: [1, 6, 9, 13, 15, 15],
-  width: [0.1, 0.07, 0.055, 0.045, 0.04, 0.04],
+  ahead: [0.47, 0.46, 0.45, 0.44, 0.43, 0.43],
+  /** Highest the ankle gets on its way forward. */
+  lift: [0.03, 0.07, 0.2, 0.4, 0.56, 0.6],
+  crouch: [0.012, 0.042, 0.066, 0.076, 0.078, 0.08],
+  bob: [0.003, 0.018, 0.034, 0.036, 0.03, 0.026],
+  /** Side to side, over the foot that carries the weight. */
+  shift: [0.012, 0.024, 0.014, 0.009, 0.006, 0.006],
+  /** How far the free side of the hips drops, in degrees. */
+  drop: [1, 4.4, 4.2, 3.8, 3, 3],
+  lean: [0, 2.2, 6, 9.5, 14, 18],
+  /** Upper arm, forward and back. */
+  armFront: [2, 19, 26, 36, 50, 54],
+  armBack: [2, 17, 28, 42, 58, 62],
+  /** Elbow in front, beside the hip, and behind. */
+  bendFront: [15, 32, 84, 102, 112, 112],
+  bendSide: [13, 17, 66, 76, 74, 76],
+  bendBack: [12, 9, 62, 84, 92, 94],
+  hips: [1, 5.5, 7, 9, 10, 10],
+  shoulders: [1, 6, 9, 12, 13, 13],
+  width: [0.1, 0.07, 0.048, 0.034, 0.026, 0.026],
+  /** Pitch of the foot as it lands, leaves, and trails behind, toes down. */
+  strike: [0, -21, -9, -3, 9, 12],
+  toe: [8, 60, 62, 64, 66, 66],
+  trail: [8, 58, 72, 88, 104, 106],
 } as const;
 
 /** How far the walk moves on per metre travelled, in cycles. */
 export const strideRate = (v: number): number => 1 / at(v, GAIT.cycle);
+
+/** Ankle to the ball of the foot, and to the back of the heel. */
+const BALL = 0.112;
+const HEEL = 0.052;
+/** Where the ankle goes when the foot rolls over its ball (toes down) or its heel (toes up). */
+function rollOver(pitch: number, out: { y: number; z: number }): void {
+  const a = Math.abs(pitch) * (Math.PI / 180);
+  const [sin, flat] = [Math.sin(a), 1 - Math.cos(a)];
+  if (pitch > 0) {
+    out.y = BALL * sin - ANKLE * flat;
+    out.z = BALL * flat + ANKLE * sin;
+  } else {
+    out.y = HEEL * sin - ANKLE * flat;
+    out.z = -HEEL * flat - ANKLE * sin;
+  }
+}
+const rolled = { y: 0, z: 0 };
+
+/** Eases through a few values, with a pause at each. `ts` must rise. */
+function through(t: number, ts: readonly number[], vs: readonly number[]): number {
+  let i = 0;
+  while (i < ts.length - 2 && t > ts[i + 1]) i++;
+  return lerp(vs[i], vs[i + 1], smoothstep(t, ts[i], ts[i + 1]));
+}
 
 export interface GroundState {
   speed: number;
@@ -157,73 +196,115 @@ export interface GroundState {
   /** Where the eyes go, relative to the body, in degrees. */
   lookYaw: number;
   lookPitch: number;
+  /** Which way it goes, seen from the body: 0, 1 is straight ahead and 1, 0 to its left. */
+  wayX: number;
+  wayZ: number;
 }
+
+const above = new Quaternion();
+const level = new Pose();
 
 /** Standing, walking, jogging and sprinting are one continuous movement. */
 export function ground(p: Pose, g: GroundState): void {
   const v = g.speed;
-  const go = smoothstep(v, 0.05, 1.3);
+  const go = smoothstep(v, 0.05, 1.2);
   const w = g.phase * Math.PI * 2;
   const duty = at(v, GAIT.duty);
   const span = at(v, GAIT.cycle) * duty * go;
-  const ahead = at(v, GAIT.ahead);
-  const running = smoothstep(v, 2, 4.5);
+  const running = smoothstep(v, 2.1, 3.7);
+  const sprinting = smoothstep(v, 8, 13);
   const idle = 1 - go;
   const breath = Math.sin(g.time * 1.7);
   const shift = Math.sin(g.time * 0.42) * idle;
+  // No two steps are quite alike, and nobody is quite even.
+  const loose = drift(g.time * 1.1, 0.3) * go;
+  const looser = drift(g.time * 0.83, 2.1) * go;
 
-  // Hips: vault over the standing leg in a walk, sink onto it in a run.
-  const middle = Math.cos(2 * (w - duty * Math.PI));
-  const bob = lerp(middle, -middle, running) * at(v, GAIT.bob) * go;
-  const lean = at(v, GAIT.lean) + g.push * lerp(6, 11, running) + g.squash * 55;
-  const twist = at(v, GAIT.twist);
-  p.hip.set(shift * 0.022 + Math.sin(w - duty * Math.PI + Math.PI / 2) * 0.012 * go * (1 - running * 0.6), -at(v, GAIT.crouch) + bob - g.squash - Math.abs(shift) * 0.006, lean * 0.0024 - g.squash * 0.28);
-  // The pelvis swings with the leg that goes forward, the shoulders against it.
-  const swing = Math.cos(w);
-  p.set('hips', lean * 0.42, -swing * twist * 0.6, -g.turn * 9 + shift * 2.2 + Math.sin(w - duty * Math.PI + Math.PI / 2) * 3.2 * go);
-  p.set('spine', lean * 0.38 + breath * 0.5 * idle, swing * twist * 0.75, -g.turn * 5 - shift * 2.6);
-  p.set('chest', lean * 0.2 - 1 + breath * 1.1, swing * twist * 0.85 + g.lookYaw * 0.18, -Math.sin(w - duty * Math.PI + Math.PI / 2) * 2.4 * go);
-  p.set('head', -lean * 0.82 + g.lookPitch, g.lookYaw * 0.72 - swing * twist * 0.9, g.turn * 8);
+  /** 1 as the left foot carries the weight, -1 for the right. */
+  const over = Math.cos(w - duty * Math.PI);
+  /** Twice a cycle: 1 as either foot passes under the hips. */
+  const mid = Math.cos(2 * (w - duty * Math.PI));
 
-  for (const side of SIDES) {
-    const s = side === 'L' ? 1 : -1;
+  // Hips: vault over the straight leg in a walk, sink onto a bent one in a run.
+  const height = lerp(mid, -mid, running) * at(v, GAIT.bob) * go;
+  const lean = at(v, GAIT.lean) * (0.5 + 0.5 * g.wayZ) + g.push * lerp(5, 11, running) * g.wayZ + g.squash * 55;
+  p.hip.set(
+    shift * 0.022 + over * at(v, GAIT.shift) * go,
+    -at(v, GAIT.crouch) + height * (1 + loose * 0.12) - g.squash - Math.abs(shift) * 0.006,
+    // It also surges: slowest as the weight comes onto a foot, fastest leaving it.
+    lean * 0.0024 - g.squash * 0.28 + Math.sin(2 * (w - duty * Math.PI)) * lerp(0.01, 0.014, running) * go,
+  );
+  // The pelvis goes with the leg in front. Each part above follows a little later,
+  // the other way, so the twist runs up the spine instead of happening all at once.
+  const hips = at(v, GAIT.hips) * go * (1 + looser * 0.14);
+  const shoulders = at(v, GAIT.shoulders) * go * (1 + loose * 0.14);
+  const jolt = Math.cos(2 * (w - duty * Math.PI) - 0.9) * running;
+  const side = g.wayX * at(v, GAIT.lean) * 0.6;
+  p.set('hips', lean * 0.36 - jolt * 1.2, -Math.cos(w - 0.1) * hips, over * at(v, GAIT.drop) * go - g.turn * 9 + shift * 2.2 - side * 0.5);
+  p.set('spine', lean * 0.4 + breath * 0.5 * idle + jolt * 1.6, Math.cos(w - 0.35) * (hips + shoulders) * 0.42, -Math.cos(w - duty * Math.PI - 0.25) * at(v, GAIT.drop) * 0.75 * go - g.turn * 5 - shift * 2.6 - side * 0.3);
+  p.set('chest', lean * 0.24 - 1 + breath * 1.1 + jolt * 1.4, Math.cos(w - 0.6) * (hips + shoulders) * 0.62 + g.lookYaw * 0.18, -Math.cos(w - duty * Math.PI - 0.5) * at(v, GAIT.drop) * 0.45 * go);
+
+  // Eyes stay level whatever the body does underneath: the neck undoes nearly all of it.
+  above.copy(p.turn.hips).multiply(p.turn.spine).multiply(p.turn.chest).invert();
+  level.set('head', lean * 0.16 + g.lookPitch + jolt * 0.5, g.lookYaw * 0.9 + looser * 1.5, -g.turn * 6 + over * 0.6 * go);
+  p.turn.head.copy(above).multiply(level.turn.head);
+
+  for (const which of SIDES) {
+    const s = which === 'L' ? 1 : -1;
     const f = (((g.phase + (s > 0 ? 0 : 0.5)) % 1) + 1) % 1;
-    const start = span * ahead;
+    const start = span * at(v, GAIT.ahead);
     const end = start - span;
-    const off = lerp(26, 52, running) * go;
+    const strike = at(v, GAIT.strike) * go;
+    const toe = at(v, GAIT.toe) * go;
     let z: number;
-    let y: number;
+    let y = 0;
     let pitch: number;
+    let planted: number;
     if (f < duty) {
-      // On the ground: carried back at exactly the speed of the ground. The heel
-      // strikes first, then leaves first.
+      // Heel down, flat, then up over the ball of the foot, which stays where it is
+      // on the ground while the leg passes over it.
       const t = f / duty;
       z = lerp(start, end, t);
-      const heel = smoothstep(t, 0.52, 1);
-      pitch = off * heel * heel - lerp(17, 4, running) * go * (1 - smoothstep(t, 0, 0.18));
+      const flat = lerp(0.18, 0.3, sprinting);
+      const rise = lerp(0.54, 0.34, running);
+      const push = smoothstep(t, rise, 1.05) / smoothstep(1, rise, 1.05);
+      pitch = strike * (1 - smoothstep(t, 0, flat)) + toe * push;
+      planted = 1;
     } else {
-      // Through the air, leaving and arriving at ground speed.
+      // Off the toes and up behind, folded past the other knee, then reaching out and
+      // already coming back as it lands.
       const t = (f - duty) / (1 - duty);
       const slope = (-span / duty) * (1 - duty);
       const t2 = t * t;
       const t3 = t2 * t;
-      const soft = lerp(0.8, 0.45, running);
-      z = (2 * t3 - 3 * t2 + 1) * end + (t3 - 2 * t2 + t) * slope * soft + (-2 * t3 + 3 * t2) * start + (t3 - t2) * slope * soft;
-      pitch = lerp(off, -lerp(17, 4, running) * go, smoothstep(t, 0.05, lerp(0.6, 0.85, running))) + running * 22 * Math.sin(Math.PI * Math.min(1, t * 1.7)) * (t < 0.59 ? 1 : 0);
+      const leave = lerp(0.9, 0.42, running);
+      const land = lerp(0.62, 0.5, running);
+      z = (2 * t3 - 3 * t2 + 1) * end + (t3 - 2 * t2 + t) * slope * leave + (-2 * t3 + 3 * t2) * start + (t3 - t2) * slope * land;
+      y = at(v, GAIT.lift) * go * smoothstep(t, -0.03, lerp(0.3, 0.42, running)) * (1 - smoothstep(t, lerp(0.22, 0.44, running), 1)) * (1 + (s > 0 ? loose : looser) * 0.06);
+      const back = lerp(0.12, 0.24, running);
+      pitch = through(t, [0, back, lerp(0.55, 0.72, running), 1], [toe, at(v, GAIT.trail) * go, lerp(-4, 6, running) * go, strike]);
+      planted = Math.max(1 - smoothstep(t, 0, 0.35), smoothstep(t, 0.82, 1));
     }
-    const t = f < duty ? 0 : (f - duty) / (1 - duty);
-    // Up on the toes the ankle rises; in the air the foot is carried high.
-    y = Math.max(0, Math.sin((Math.max(0, pitch) * Math.PI) / 180)) * 0.135 * (1 - smoothstep(t, 0, 0.5));
-    y += at(v, GAIT.lift) * go * Math.sin(Math.PI * Math.pow(t, lerp(0.75, 0.86, running)));
-    const wide = at(v, GAIT.width) + g.squash * 0.16;
-    placeFoot(p, side, s * wide, FLOOR + y, z - 0.012 + idle * s * 0.035 - g.push * 0.03, pitch, lerp(9, 4, go) + g.squash * 14, 0.1 + g.squash * 0.9);
+    rollOver(pitch, rolled);
+    y += rolled.y * planted;
+    z += rolled.z * planted;
+    const wide = at(v, GAIT.width) + g.squash * 0.16 + (s > 0 ? loose : looser) * 0.006;
+    const stance = idle * s * 0.035 - g.push * 0.03;
+    placeFoot(p, which, s * wide + z * g.wayX, FLOOR + y, z * g.wayZ - 0.012 + stance, pitch * g.wayZ, lerp(9, lerp(6, 3, running), go) + g.squash * 14, 0.1 + g.squash * 0.9);
 
-    // Arms go against the legs, bent more the faster it gets.
-    const arm = Math.cos(w + (s > 0 ? 0 : Math.PI) - 0.25) * at(v, GAIT.arms);
-    const bend = at(v, GAIT.elbow);
-    const loose = idle * (2 * drift(g.time * 0.5, s));
-    p.set(`arm${side}`, arm + lerp(3, -6, running) + loose - g.squash * 70 - g.push * 4, 0, s * (lerp(8, 13, running) + g.squash * 58));
-    p.set(`fore${side}`, -bend - Math.max(0, -arm) * lerp(0.25, 0.3, running) + loose * 0.7 - g.squash * 40, 0, -s * lerp(2, 22, running));
+    // Arms hang from the shoulders and go against the legs, a moment behind them;
+    // the forearm follows the upper arm later still.
+    const a = w + (s > 0 ? 0 : Math.PI) - lerp(0.42, 0.22, running);
+    const uneven = 1 + s * 0.05 + (s > 0 ? looser : loose) * 0.1;
+    const c = Math.cos(a) + 0.08 * Math.cos(2 * a) * running;
+    const arm = (c > 0 ? c * at(v, GAIT.armBack) : c * at(v, GAIT.armFront)) * go * uneven;
+    const c2 = Math.cos(a - lerp(0.55, 0.3, running));
+    const bend = c2 > 0 ? lerp(at(v, GAIT.bendSide), at(v, GAIT.bendBack), smoothstep(c2, 0, 1)) : lerp(at(v, GAIT.bendSide), at(v, GAIT.bendFront), smoothstep(-c2, 0, 1));
+    const hang = idle * (2 * drift(g.time * 0.5, s));
+    // In front the hands swing in towards the middle, behind they clear the hips.
+    const cross = lerp(3, 7, running) * go * c;
+    p.set(`arm${which}`, arm + lerp(3, 1, running) + hang - g.squash * 70 - g.push * 4, s * lerp(0, 3, running) * c, s * (lerp(7, 9, running) + cross * 0.5 + g.squash * 58));
+    p.set(`fore${which}`, -bend + hang * 0.7 - g.squash * 40, 0, -s * lerp(3, 9, running) * (1 - 0.6 * c));
   }
 }
 

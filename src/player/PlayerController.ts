@@ -932,6 +932,18 @@ export class PlayerController {
     return this.thrown();
   }
 
+  /** Caught by an explosion: thrown by `push`, in m/s. */
+  blown(push: Vector3): void {
+    if (this.state === 'DRIVE' || this.vaulting > 0) return;
+    if (this.state === 'WALL') this.leaveWall();
+    this.vel.add(push);
+    if (this.state === 'GROUND') {
+      if (push.length() < 2.5) return;
+      this.pos.y += 0.1;
+    }
+    this.thrown();
+  }
+
   private thrown(): boolean {
     this.events.push({ type: 'bump' });
     if (this.state === 'SWING') return true;

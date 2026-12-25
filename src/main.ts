@@ -10,7 +10,8 @@ import { City } from './city/City';
 import { CLOSET, FRONT_DOOR, HOME, STAGE, STREET_DOOR, inside } from './city/home';
 import { BODY, FIXED_DT, tuning } from './config';
 import { APPLE, HANDHELD, STANDALONE, touching } from './device';
-import { clamp, damp, lerp, smoothstep } from './physics/math';
+import { makeRayHit } from './physics/colliders';
+import { clamp, damp, lerp, smoothstep, yawForward } from './physics/math';
 import { Avatar } from './player/Avatar';
 import { Input } from './player/Input';
 import { loadOutfit, saveOutfit } from './player/outfit';
@@ -23,6 +24,7 @@ import { Hud } from './ui/Hud';
 import { MapView } from './ui/MapView';
 import { RaceHud, clock } from './ui/RaceHud';
 import { Reticle } from './ui/Reticle';
+import { SpeedLines } from './ui/SpeedLines';
 import { TouchControls } from './ui/TouchControls';
 import { TuningPanel } from './ui/TuningPanel';
 import { Wardrobe } from './ui/Wardrobe';
@@ -102,6 +104,16 @@ class Game {
   private readonly tmp2 = new THREE.Vector3();
   private readonly eyeAt = new THREE.Vector3();
 
+  private readonly speedLines = new SpeedLines();
+  /** The rocket launcher: up on the shoulder until `up`, and loaded again at `ready`. */
+  private readonly gun = { up: 0, ready: 0, wanted: false, used: false };
+  private readonly aimPoint = new THREE.Vector3();
+  private readonly aimHit = makeRayHit();
+  private readonly crosshair = document.getElementById('crosshair')!;
+  /** From the middle of the player to their eyes, smoothed. */
+  private readonly eyeOff = new THREE.Vector3(0, 0.66, 0.1);
+  private viewed = false;
+
   constructor(private readonly renderer: Renderer, private readonly hud: Hud, canvas: HTMLCanvasElement) {
     this.city = new City(renderer.gl, this.scene);
     this.player = new PlayerController(this.city.colliders);
@@ -116,7 +128,7 @@ class Game {
     this.rings = new RingView(this.challenges);
     this.map = new MapView(this.city.plan, this.challenges);
     this.wardrobe = new Wardrobe(this.outfit);
-    this.scene.add(this.avatar.object, this.avatar.scarf.mesh, this.webs.group, this.reticle.group, this.marker.group, this.rings.group, this.debug.group);
+    this.scene.add(this.avatar.object, this.avatar.scarf.mesh, this.webs.group, this.reticle.group, this.marker.group, this.rings.group, this.debug.group, this.avatar.launcher.object, this.speedLines.mesh);
 
     renderer.onResize = (w, h) => {
       this.camera.camera.aspect = w / h;
@@ -150,6 +162,13 @@ class Game {
     this.input.onQuit = () => this.running && this.challenges.quit();
     this.input.onUse = () => this.running && this.pressUse();
     this.input.onPull = () => this.running && this.pull();
+    this.input.onFire = () => this.running && this.fire();
+    this.input.onView = () => {
+      if (!this.running) return;
+      tuning.firstPerson = !tuning.firstPerson;
+      this.viewed = true;
+      this.panel.sync();
+    };
     this.input.onMute = () => {
       if (this.sound) hud.setMuted((this.muted = this.sound.city.toggleMute()));
     };
@@ -358,6 +377,132 @@ class Game {
     }
   }
 
+  // --- the rocket launcher ----------------------------------------------------
+
+  /** Not at home, not at the wheel, and not halfway over a ledge. */
+  private get armed(): boolean {
+    const { player } = this;
+    return this.running && player.state !== 'DRIVE' && !player.indoors && this.challenges.phase !== 'count';
+  }
+
+  private fire(): void {
+    if (!this.armed) {
+      if (this.player.indoors) this.sound?.city.cue('empty');
+      return;
+    }
+    this.gun.wanted = this.gun.used = true;
+    this.gun.up = Math.max(this.gun.ready, this.time) + 1.5;
+  }
+
+  /** Works out what is in the middle of the view, and points the launcher at it. */
+  private takeAim(): void {
+    const { gun, player, camera, avatar, city } = this;
+    const { armed } = this;
+    this.crosshair.classList.toggle('on', armed && this.started && !this.map.open);
+    this.crosshair.classList.toggle('up', avatar.raised > 0.5);
+    if (!armed) {
+      if (this.running || this.wardrobe.open) {
+        gun.wanted = false;
+        gun.up = 0;
+      }
+    } else if (this.input.firing && this.time > gun.ready - 0.1) this.fire();
+    const up = this.time < gun.up;
+    avatar.face = player.state === 'GROUND' && (up || avatar.raised > 0.4 || camera.inside > 0.3) && !player.pulling ? camera.yaw : null;
+    avatar.target = up ? this.aimPoint : null;
+    if (!up) return;
+    const from = this.tmp.copy(camera.camera.position);
+    const view = camera.camera.getWorldDirection(this.tmp2);
+    // Nothing between the camera and the player counts.
+    this.hand.copy(this.at).setY(this.at.y + BODY.chest);
+    from.addScaledVector(view, Math.max(0, this.hand.sub(from).dot(view)) + 0.7);
+    let far = 420;
+    if (view.y < -1e-3) far = Math.min(far, Math.max(0, (from.y - 0.05) / -view.y));
+    if (city.colliders.raycast(from, view, far, this.aimHit)) far = this.aimHit.distance;
+    far = Math.min(far, city.fleet.strike(from, view, far)?.distance ?? far);
+    this.aimPoint.copy(from).addScaledVector(view, Math.max(far, 1));
+  }
+
+  /** The shot itself, once the tube is on the shoulder. */
+  private shoot(): void {
+    const { gun, player, camera, avatar, city } = this;
+    if (!gun.wanted || avatar.raised < 0.93 || this.time < gun.ready || !this.running) return;
+    gun.wanted = false;
+    gun.ready = this.time + 0.95;
+    const back = new THREE.Vector3();
+    const from = avatar.muzzle(new THREE.Vector3(), back);
+    const view = camera.camera.getWorldDirection(new THREE.Vector3());
+    const dir = this.aimPoint.clone().sub(from);
+    // Right up against something the tube may point past it: then the eyes decide.
+    if (dir.length() < 1.5 || dir.normalize().dot(view) < 0.4) dir.copy(view);
+    // The end of the tube may poke through a wall that the player stands at.
+    const chest = this.tmp.copy(this.at).setY(this.at.y + BODY.chest);
+    const reach = this.tmp2.subVectors(from, chest);
+    const long = reach.length();
+    if (city.colliders.raycast(chest, reach.divideScalar(long), long, this.aimHit)) from.copy(chest).addScaledVector(reach, Math.max(0, this.aimHit.distance - 0.1));
+    city.rockets.fire(from, dir, player.vel.dot(dir));
+    city.explosions.backblast(back, dir);
+    avatar.kick();
+    camera.landed(17);
+    if (player.state === 'AIR') player.vel.addScaledVector(dir, -2.5);
+    this.sound?.city.cue('rocket');
+  }
+
+  /** Rockets that have arrived. */
+  private land(): void {
+    const { rockets, fleet, colliders } = this.city;
+    for (const hit of rockets.impacts) {
+      if (hit.at.y < colliders.waterLevel + 0.3) {
+        fleet.events.push({ type: 'splash', at: hit.at.clone().setY(-3), mine: false });
+        hit.normal = null;
+      }
+      fleet.detonate(hit.at, hit.way, hit.normal, hit.ref);
+    }
+    rockets.impacts.length = 0;
+  }
+
+  /** Something blew up: show it, hear it, and get thrown about by it. */
+  private boom(at: THREE.Vector3, normal: THREE.Vector3 | null, mine: boolean): void {
+    const { city, player, camera } = this;
+    const floor = city.colliders.groundAt(at.x, at.z, at.y + 1);
+    city.explosions.burst(at, normal, floor, camera.camera.position);
+    this.sound?.city.boom(at.x, at.y, at.z);
+    const push = new THREE.Vector3().copy(player.pos).setY(player.pos.y + 0.3).sub(at);
+    const d = push.length();
+    camera.landed(9 + 62 / (1 + d / 11));
+    if (mine) {
+      // Thrown clear, with no more than singed eyebrows.
+      this.boarding = 1;
+      const side = this.tmp.crossVectors(player.heading, new THREE.Vector3(0, 1, 0)).multiplyScalar(Math.random() < 0.5 ? 1 : -1);
+      const feet = this.tmp2.copy(at).addScaledVector(side, 1.6);
+      feet.y = Math.max(at.y + 0.6, city.colliders.groundAt(feet.x, feet.z, at.y + 2) + 0.2);
+      player.stand(feet, side.multiplyScalar(7).addScaledVector(player.vel, 0.4).setY(14));
+      return;
+    }
+    if (d > 11 || player.indoors) return;
+    push.divideScalar(Math.max(d, 0.3));
+    push.y = push.y * 0.6 + 0.5;
+    player.blown(push.multiplyScalar(17 * (1 - d / 11)));
+  }
+
+  /** Where the player's eyes are, for first person. */
+  private findEyes(dt: number): void {
+    const { avatar, camera, player, eyeOff } = this;
+    const { mine } = this.city.fleet;
+    camera.first = tuning.firstPerson && this.started;
+    camera.car = mine ? mine.car.turn : null;
+    const to = avatar.eyes(this.tmp).sub(this.at);
+    if (player.state === 'DRIVE') eyeOff.copy(to);
+    else {
+      // The head bobs less than it really does, or it would make you seasick.
+      to.y = 0.7 + (to.y - 0.7) * 0.5;
+      yawForward(camera.yaw, this.tmp2);
+      const side = to.x * this.tmp2.z - to.z * this.tmp2.x;
+      to.addScaledVector(this.tmp2.set(this.tmp2.z, 0, -this.tmp2.x), -side * 0.6);
+      eyeOff.lerp(to, damp(20, dt));
+    }
+    camera.eyes.copy(this.at).add(eyeOff);
+  }
+
   // --- doors, cars and webs on cars ------------------------------------------
 
   private pressUse(): void {
@@ -414,7 +559,7 @@ class Game {
     player.sit();
     // Look the way the car points, if the camera is not far off already.
     const off = Math.abs(Math.atan2(Math.sin(car.yaw - camera.yaw), Math.cos(car.yaw - camera.yaw)));
-    if (off > 2.2) camera.yaw = car.yaw;
+    if (off > 2.2 || tuning.firstPerson) camera.yaw = car.yaw;
     this.sound?.city.cue('door');
     this.sound?.city.cue('start');
   }
@@ -542,6 +687,7 @@ class Game {
   reset(): void {
     this.dropChallenge();
     this.leaveCar(false);
+    this.city.rockets.clear();
     const { x, y, z, yaw } = this.city.plan.home;
     this.player.respawn(x, y, z, yaw);
   }
@@ -592,6 +738,8 @@ class Game {
       const wasGrounded = player.state === 'GROUND';
       this.driveStep();
       player.step(FIXED_DT, this.keys);
+      this.city.rockets.step(FIXED_DT);
+      this.land();
       if (wasGrounded && player.state === 'GROUND') this.smoothStep();
       this.raceStep();
       for (const e of player.events) this.react(e);
@@ -619,10 +767,19 @@ class Game {
 
     if (this.wardrobe.open) this.showFigure(dt);
     else {
+      this.takeAim();
       if (this.running || !this.started) this.avatar.update(dt, player, this.at, camera.yaw, camera.pitch);
-      this.camera.update(dt, player, this.cameraSubject(dt));
+      this.shoot();
+      const subject = this.cameraSubject(dt);
+      this.findEyes(dt);
+      camera.update(dt, player, subject);
     }
-    if (!this.wardrobe.open) this.avatar.show(camera.gap > 1.15);
+    this.avatar.behead(camera.inside > 0.35 && !this.wardrobe.open);
+    if (!this.wardrobe.open) this.avatar.show(camera.gap > 1.15 || camera.inside > 0.35);
+    this.city.cars.lookOut(camera.inside > 0.35);
+    this.city.rockets.update(this.spare / FIXED_DT, this.time);
+    if (tuning.speedLines) this.speedLines.update(dt, player, camera.camera);
+    if (!tuning.speedLines || this.wardrobe.open) this.speedLines.mesh.visible = false;
     this.drawWebs(move);
     this.reticle.update(dt, player, camera.camera.position);
     if (!this.running) this.reticle.group.visible = false;
@@ -632,9 +789,10 @@ class Game {
     this.rings.update(this.running ? dt : 0, camera.camera.position);
     if (this.started) this.race.update(move, this.challenges, this.start, { x: this.at.x, y: this.at.y, z: this.at.z, yaw: camera.yaw });
     this.debug.update(this.panel.debug, player);
-    this.city.update(dt, this.time, camera.camera.position, this.at);
-    this.hud.update(dt, player);
-    if (touching()) this.touch.update({ state: player.state, racing: this.challenges.busy, muted: this.muted });
+    if (this.running && tuning.timePasses) tuning.hour = (tuning.hour + (dt * 24) / (tuning.dayLength * 60)) % 24;
+    this.city.update(dt, this.time, tuning.hour, camera.camera.position, this.at);
+    this.hud.update(dt, player, tuning.hour);
+    if (touching()) this.touch.update({ state: player.state, racing: this.challenges.busy, muted: this.muted, armed: this.armed, first: tuning.firstPerson });
     if (this.started) this.map.update(dt, { x: this.at.x, z: this.at.z, yaw: camera.yaw, car: fleet.mine ? null : fleet.lastDriven });
     if (this.running) this.listen(dt);
     this.panel.tick(dt, () => this.stats());
@@ -659,6 +817,8 @@ class Game {
     const { player, keys } = this;
     const { fleet } = this.city;
     const mine = fleet.mine;
+    // In a race you get away with more.
+    fleet.tough = this.challenges.busy ? 1.5 : 1.1;
     if (mine) {
       const c = mine.car.controls;
       c.gas = keys.moveY;
@@ -668,6 +828,9 @@ class Game {
     if (fleet.loose.length) {
       this.shareWithFleet();
       fleet.step(FIXED_DT, this.puller);
+    }
+    if (this.avatar.face !== null && player.state === 'GROUND' && player.speed < 0.6) {
+      player.heading.lerp(yawForward(this.avatar.face, this.tmp), damp(9, FIXED_DT)).normalize();
     }
     if (fleet.mine) {
       const { car } = fleet.mine;
@@ -696,7 +859,8 @@ class Game {
       sound?.crash(e.at.x, e.at.y, e.at.z, e.force);
       const d = e.at.distanceTo(this.at);
       this.camera.landed(e.mine ? 7 + e.force * 2.4 : 9 + (e.force * 1.6) / (1 + d / 7));
-    } else if (e.type === 'horn') sound?.hornAt(e.at.x, e.at.y, e.at.z);
+    } else if (e.type === 'boom') this.boom(e.at, e.normal, e.mine);
+    else if (e.type === 'horn') sound?.hornAt(e.at.x, e.at.y, e.at.z);
     else if (e.type === 'alarm') {
       const item = this.city.fleet.loose.find((l) => l.id === e.id);
       if (item) sound?.alarm(item.car.pos.x, item.car.pos.y, item.car.pos.z);
@@ -732,6 +896,11 @@ class Game {
       if (use) hints.push(['E', use.words]);
       if (fleet.towing) hints.push(['Q', 'Let go']);
       else if (target) hints.push(['Q', 'Pull this car']);
+      // Until each has been tried once. On a touch screen both are always there.
+      if (this.armed && !touching()) {
+        if (!this.gun.used) hints.push(['F', 'Fire a rocket']);
+        else if (!this.viewed) hints.push(['V', 'First person']);
+      }
     }
     hud.setHints(hints);
   }
@@ -871,7 +1040,9 @@ async function boot(): Promise<void> {
     return;
   }
   const game = new Game(renderer, hud, canvas);
+  const done = game.city.cars.warmUp();
   await renderer.gl.compileAsync(game.scene, game.camera.camera);
+  done();
   renderer.gl.setAnimationLoop((now) => game.frame(now));
   // Phones drop the picture when they run short of memory. There is no getting it back.
   canvas.addEventListener('webglcontextlost', () => {
@@ -882,7 +1053,7 @@ async function boot(): Promise<void> {
   hud.setPrompt('start', APPLE && !STANDALONE ? 'For the full screen, tap Share in Safari, then Add to Home Screen.' : '');
   play.disabled = false;
   if (!HANDHELD) play.focus();
-  if (import.meta.env.DEV) Object.assign(window, { game });
+  if (import.meta.env.DEV) Object.assign(window, { game, tuning });
 }
 
 void boot();

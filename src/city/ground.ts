@@ -142,7 +142,34 @@ function farShores(maps: ShadeMaps): THREE.Mesh {
       q.box({ x0: x, x1: x + 0.22, z0: z + s - 0.1, z1: z + s + 0.1 }, 41, Math.max(41, a), steel);
     }
   }
-  const mesh = new THREE.Mesh(q.build(), cityLit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), maps));
+  // A string of lights along each cable.
+  for (let x = x0 + 6; x < x1; x += 12) {
+    for (const s of [-9, 9]) q.box({ x0: x - 0.45, x1: x + 0.45, z0: z + s - 0.45, z1: z + s + 0.45 }, cable(x) + 0.7, cable(x) + 1.5, [3, 2.5, 1.9]);
+  }
+  for (const t of [t0, t1]) q.box({ x0: t - 1, x1: t + 1, z0: z - 1, z1: z + 1 }, 91, 93, [5, 0.4, 0.25]);
+  const mesh = new THREE.Mesh(
+    q.build(),
+    cityLit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), maps, 'shore', {
+      declarations: 'float shoreHash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }',
+      detail: /* glsl */ `
+        vec3 lampOn = max(vColor.rgb - 1.4, 0.0);
+        if (lampOn.r > 0.0) {
+          diffuseColor.rgb = vec3(0.3);
+          totalEmissiveRadiance += lampOn * 1.6 * cityNight;
+        } else if (cityNight > 0.0 && cityPos.y > 1.0 && abs(cityPos.z - ${z.toFixed(1)}) > 16.0) {
+          // Windows over there, a few pixels each, blurring into their average.
+          vec3 out0 = normalize((vec4(nonPerturbedNormal, 0.0) * viewMatrix).xyz);
+          if (abs(out0.y) < 0.5) {
+            vec2 w = vec2((abs(out0.x) > 0.5 ? cityPos.z : cityPos.x) / 4.2, cityPos.y / 3.6);
+            float far = smoothstep(0.25, 0.9, max(fwidth(w.x), fwidth(w.y)));
+            float r = shoreHash(floor(w) + 3.0);
+            vec2 f = abs(fract(w) - 0.5);
+            float on = step(1.0 - 0.34 * cityRooms, r) * step(f.x, 0.32) * step(f.y, 0.3);
+            totalEmissiveRadiance += mix(vec3(1.0, 0.66, 0.34), vec3(0.85, 0.92, 1.0), step(0.72, fract(r * 57.0))) * 0.55 * mix(on, 0.13 * cityRooms, far);
+          }
+        }`,
+    }),
+  );
   mesh.matrixAutoUpdate = false;
   return mesh;
 }

@@ -1,3 +1,5 @@
+import { START_HOUR } from './city/daylight';
+
 /**
  * Every number that shapes how the game feels.
  *
@@ -7,6 +9,15 @@
  */
 export const tuning = {
   // --- shown in the tuning drawer -------------------------------------------
+  /** Time of day, 0 to 24. Moves by itself while `timePasses` is on. */
+  hour: START_HOUR,
+  /** Real minutes from one midnight to the next. */
+  dayLength: 30,
+  timePasses: true,
+  /** See through the player's eyes on foot and at the wheel. V does the same. */
+  firstPerson: false,
+  /** Streaks around the edge of the picture while flying fast. */
+  speedLines: true,
   /** Downward pull. Real gravity is 9.8; games use more so jumps feel snappy. */
   gravity: 23,
   /** Farthest building face a web can reach, and so the longest possible rope. */
@@ -45,7 +56,7 @@ export const MOVE = {
   // Ground
   /** You start at a walk and build up to a run. Shift sprints. */
   walkSpeed: 2,
-  runSpeed: 8,
+  runSpeed: 7,
   sprintSpeed: 13,
   /** Seconds from a standstill to a full run. */
   runUp: 1.1,
@@ -91,8 +102,8 @@ export const MOVE = {
   tapTime: 0.16,
 
   // At home: slower, lower, and no running up the walls
-  homeSpeed: 3.2,
-  homeSprint: 5,
+  homeSpeed: 2.4,
+  homeSprint: 4.8,
   homeJump: 5.4,
   homeStep: 0.28,
 };

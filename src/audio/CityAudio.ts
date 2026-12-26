@@ -19,6 +19,8 @@ export interface Listener {
   indoors: number;
   /** The car you drive, if any. */
   car: Engine | null;
+  /** The nearest helicopter whose rotor turns. */
+  rotor: Rotor | null;
   /** Fastest tyre slide of any car nearby, in m/s, and how far away it is. */
   squeal: { slide: number; near: number };
 }
@@ -30,6 +32,15 @@ export interface Engine {
   /** 0 = van, 1 = coupe: how high it revs. */
   sporty: number;
   horn: boolean;
+}
+
+export interface Rotor {
+  /** Speed of the blades, 0 to 1, and how hard they work, 0 to about 1.6. */
+  revs: number;
+  load: number;
+  /** Metres away; 0 if you fly it. And how fast you fly. */
+  near: number;
+  speed: number;
 }
 
 /** Top speed of each gear, in m/s. */
@@ -62,6 +73,7 @@ interface CarVoice {
  *             nearest moving cars one by one, with Doppler shift
  *   details   horns, sirens, brakes, birds, rooftop fans, steam
  *   car       the engine of the one you drive, its gears, tyres and horn
+ *   rotor     the nearest helicopter: blades beating the air, and its turbine
  *   cues      the web, zips, landings and crashes
  */
 export class CityAudio {
@@ -88,6 +100,7 @@ export class CityAudio {
   private readonly motor: { level: GainNode; saw: OscillatorNode; low: OscillatorNode; pulse: OscillatorNode; tone: BiquadFilterNode; intake: GainNode };
   private readonly squeal: { level: GainNode; whine: OscillatorNode };
   private readonly hooter: GainNode;
+  private readonly rotor: { level: GainNode; chop: GainNode; beats: OscillatorNode[]; air: BiquadFilterNode; thump: OscillatorNode; whine: OscillatorNode; turbine: GainNode; muffle: BiquadFilterNode };
   private revs = 0;
   private gear = 0;
   private at: Listener | null = null;
@@ -175,6 +188,18 @@ export class CityAudio {
     this.loop(this.noise, 1.4, this.gain(2.4, band));
     const whine = this.tone('triangle', 980, this.gain(0.16, cry));
     this.squeal = { level: cry, whine };
+    // Rotor blades: noise and a low note that swell with every blade that comes past.
+    const blades = this.gain(0, this.dry);
+    const muffle = this.filter('lowpass', 2600, 0.4, blades);
+    const chop = this.gain(0.42, muffle);
+    const beats = [1, 2, 3].map((n) => this.tone('sine', 12.9 * n, this.gain([0.4, 0.22, 0.1][n - 1], chop.gain)));
+    const air = this.filter('bandpass', 300, 0.55, chop);
+    this.loop(this.noise, 0.62, this.gain(2.1, air));
+    const thump = this.tone('triangle', 104, this.gain(0.42, chop));
+    const turbine = this.gain(0.05, muffle);
+    const jet = this.tone('sawtooth', 690, this.filter('bandpass', 1500, 3.2, turbine));
+    this.loop(this.noise, 1.7, this.gain(0.6, this.filter('bandpass', 2300, 1.4, turbine)));
+    this.rotor = { level: blades, chop, beats, air, thump, whine: jet, turbine, muffle };
     this.hooter = this.gain(0, this.room);
     const reed = this.filter('lowpass', 1700, 0.7, this.hooter);
     for (const f of [392, 494]) this.tone('sawtooth', f, this.gain(0.5, reed));
@@ -393,10 +418,26 @@ export class CityAudio {
       this.revs = 0;
       to(motor.level.gain, 0, 0.12);
     }
+    this.updateRotor(at, to);
     to(this.hooter.gain, car?.horn ? 0.2 : 0, 0.012);
     const loud = smoothstep(at.squeal.slide, 2.6, 11) * (1 / (1 + at.squeal.near / 9));
     to(squeal.level.gain, 0.34 * loud, 0.05);
     to(squeal.whine.frequency, 860 + 260 * smoothstep(at.squeal.slide, 3, 16) + Math.sin(this.clock * 23) * 30, 0.03);
+  }
+
+  private updateRotor({ rotor: r }: Listener, to: (p: AudioParam, v: number, ease?: number) => void): void {
+    const { rotor } = this;
+    if (!r) return to(rotor.level.gain, 0, 0.15);
+    const near = 1 / (1 + Math.pow(r.near / 24, 1.5));
+    const spin = Math.max(0.05, r.revs);
+    rotor.beats.forEach((o, i) => to(o.frequency, 12.9 * spin * (i + 1), 0.06));
+    to(rotor.thump.frequency, lerp(62, 104, spin) + 6 * r.load, 0.1);
+    to(rotor.air.frequency, lerp(170, 330, spin) + 110 * Math.max(0, r.load - 1), 0.1);
+    to(rotor.whine.frequency, lerp(160, 760, spin), 0.1);
+    to(rotor.turbine.gain, 0.075 * smoothstep(r.revs, 0.1, 0.7) + 0.02 * r.load, 0.1);
+    // Far away only the low beat is left.
+    to(rotor.muffle.frequency, lerp(500, 3000, near), 0.1);
+    to(rotor.level.gain, 0.5 * near * smoothstep(r.revs, 0.02, 0.8) * (0.62 + 0.38 * Math.min(1.5, r.load)), 0.08);
   }
 
   /** Where something is, as loudness and left-right. */

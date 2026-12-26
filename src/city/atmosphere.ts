@@ -256,6 +256,7 @@ uniform float cityClock;
 uniform vec4 cityFlash[2];
 uniform vec4 cityHead;
 uniform vec3 cityHeadWay;
+uniform vec4 cityPad;
 
 vec2 cityUv(vec2 xz) { return (xz - cityRect.xy) * cityRect.zw; }
 
@@ -338,6 +339,13 @@ vec3 cityGlare(vec3 p, vec3 n) {
     v /= max(d, 0.01);
     float cone = smoothstep(0.80, 0.97, dot(v, cityHeadWay)) + 0.25 * smoothstep(0.45, 0.9, dot(v, cityHeadWay));
     c += vec3(1.0, 0.94, 0.82) * cityHead.w * cone * (0.16 + 0.84 * max(dot(n, -v), 0.0)) * smoothstep(75.0, 20.0, d) / (1.0 + 0.012 * d * d);
+  }
+  if (cityPad.w > 0.0) {
+    // Lamps low down round the edge, shining inwards.
+    vec3 v = p - cityPad.xyz;
+    float far = max(abs(v.x), abs(v.z));
+    float lit = smoothstep(11.0, 5.0, far) * smoothstep(8.0, 1.0, v.y) * smoothstep(-0.5, 0.0, v.y);
+    c += vec3(1.0, 0.92, 0.76) * cityPad.w * lit * (0.42 + 0.58 * max(0.0, dot(n.xz, v.xz) / max(length(v.xz), 0.4)) - 0.1 * n.y);
   }
   return c;
 }

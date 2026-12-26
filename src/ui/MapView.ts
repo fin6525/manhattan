@@ -2,7 +2,7 @@ import { touching } from '../device';
 import type { Challenges } from '../challenges/Challenges';
 import { RING_TINT, TINT } from '../challenges/RingView';
 import type { Course } from '../challenges/courses';
-import { CityPlan, GRID, LAND, NORTH, PARK, Rect, WEST } from '../city/layout';
+import { CityPlan, GRID, LAND, NORTH, PARK, Pad, Rect, WEST } from '../city/layout';
 
 /** Pixels per metre of the drawing that both maps are cut from. */
 const SCALE = 0.8;
@@ -24,6 +24,7 @@ export interface MapSubject {
   yaw: number;
   /** The car you left somewhere. */
   car: { x: number; z: number } | null;
+  copters: readonly { x: number; z: number }[];
 }
 
 const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -39,6 +40,8 @@ export class MapView {
   onHome: () => void = () => {};
   /** Asked to go to the start of a challenge. */
   onCourse: (course: Course) => void = () => {};
+  /** Asked to go to a landing pad. */
+  onPad: (pad: Pad) => void = () => {};
   /** Height of the ground or roof at a spot, or null over water. */
   heightAt: (x: number, z: number) => number | null = () => 0;
   onToggle: (open: boolean) => void = () => {};
@@ -53,8 +56,8 @@ export class MapView {
   private readonly list = el('map-places');
   private readonly courses = el('map-courses');
   private readonly left = el('map-left');
-  private readonly me: MapSubject = { x: 0, z: 0, yaw: 0, car: null };
-  private aim: { x: number; z: number; home?: boolean; course?: Course } | null = null;
+  private readonly me: MapSubject = { x: 0, z: 0, yaw: 0, car: null, copters: [] };
+  private aim: { x: number; z: number; home?: boolean; course?: Course; pad?: Pad } | null = null;
   private clock = 0;
   private readonly home: { x: number; z: number };
 
@@ -84,6 +87,7 @@ export class MapView {
     for (const place of places(plan)) {
       this.list.append(this.entry(place.name, place, () => (place.home ? this.onHome() : this.go(place.x, place.z))));
     }
+    for (const pad of plan.pads) el('map-pads').append(this.entry(pad.name, { x: pad.x, z: pad.z, pad }, () => this.onPad(pad)));
     window.addEventListener('resize', () => this.open && this.paint());
   }
 
@@ -151,6 +155,10 @@ export class MapView {
     };
     pin(this.home.x, this.home.z, true);
     if (me.car) pin(me.car.x, me.car.z, false);
+    for (const h of me.copters) {
+      const [dx, dz] = [(h.x - me.x) * k, (h.z - me.z) * k];
+      if (Math.hypot(dx, dz) > 6 * ratio && Math.max(Math.abs(dx), Math.abs(dz)) < size / 2) copter(c, size / 2 + dx, size / 2 + dz, 5.4 * ratio);
+    }
     this.pins(c, (x, z) => [size / 2 + (x - me.x) * k, size / 2 + (z - me.z) * k], ratio, size);
     marker(c, size / 2, size / 2, me.yaw, 8.5 * ratio);
   }
@@ -215,6 +223,10 @@ export class MapView {
       this.about.textContent = `${way} ${style === 'trial' ? 'Any route to one finish.' : `${rings.length} rings.`}`;
       return;
     }
+    if (this.aim.pad) {
+      this.about.textContent = `Landing pad, ${Math.round(this.aim.pad.y)} m up`;
+      return;
+    }
     if (this.aim.home) {
       this.about.textContent = 'Your apartment';
       return;
@@ -239,6 +251,7 @@ export class MapView {
     c.drawImage(this.art, 0, 0, w, h);
     dot(c, (this.home.x - LAND.x0) * k, (this.home.z - LAND.z0) * k, 6 * ratio, true);
     if (me.car) dot(c, (me.car.x - LAND.x0) * k, (me.car.z - LAND.z0) * k, 6 * ratio, false);
+    for (const h of me.copters) copter(c, (h.x - LAND.x0) * k, (h.z - LAND.z0) * k, 6.4 * ratio);
     this.pins(c, (x, z) => [(x - LAND.x0) * k, (z - LAND.z0) * k], ratio);
     marker(c, (me.x - LAND.x0) * k, (me.z - LAND.z0) * k, me.yaw, 9 * ratio);
     if (this.aim) {
@@ -275,6 +288,27 @@ function dot(c: CanvasRenderingContext2D, x: number, y: number, r: number, home:
   c.lineJoin = 'round';
   c.stroke();
   c.fill();
+}
+
+/** A helicopter from above: a white disc with a dark H. */
+function copter(c: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  c.beginPath();
+  c.arc(x, y, r, 0, Math.PI * 2);
+  c.fillStyle = '#ffffff';
+  c.strokeStyle = '#0c1114';
+  c.lineWidth = r * 0.36;
+  c.stroke();
+  c.fill();
+  c.beginPath();
+  const [w, h] = [r * 0.36, r * 0.52];
+  for (const side of [-w, w]) {
+    c.moveTo(x + side, y - h);
+    c.lineTo(x + side, y + h);
+  }
+  c.moveTo(x - w, y);
+  c.lineTo(x + w, y);
+  c.lineWidth = r * 0.3;
+  c.stroke();
 }
 
 /** Keeps a spot inside a square map, `rim` from its edge, in the same direction from the middle. */

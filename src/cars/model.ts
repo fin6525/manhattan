@@ -8,14 +8,14 @@ import { Kind, SHAPES, Shape, along } from './kinds';
  * sheet metal. White vertices take the paint colour. Colours above 1.4 glow.
  */
 
-type Rgb = readonly [number, number, number];
-const PAINT: Rgb = [1, 1, 1];
-const BLACK: Rgb = [0.022, 0.022, 0.024];
+export type Rgb = readonly [number, number, number];
+export const PAINT: Rgb = [1, 1, 1];
+export const BLACK: Rgb = [0.022, 0.022, 0.024];
 const RUBBER: Rgb = [0.028, 0.028, 0.03];
-const GLASS: Rgb = [0.028, 0.036, 0.048];
-const CHROME: Rgb = [0.5, 0.51, 0.53];
-const SEATS: Rgb = [0.075, 0.066, 0.06];
-const FRONT_LIGHT: Rgb = [2.6, 2.4, 2];
+export const GLASS: Rgb = [0.028, 0.036, 0.048];
+export const CHROME: Rgb = [0.5, 0.51, 0.53];
+export const SEATS: Rgb = [0.075, 0.066, 0.06];
+export const FRONT_LIGHT: Rgb = [2.6, 2.4, 2];
 const TAIL_LIGHT: Rgb = [2.4, 0.16, 0.1];
 
 const smooth = (x: number, a: number, b: number) => {
@@ -24,7 +24,7 @@ const smooth = (x: number, a: number, b: number) => {
 };
 
 /** Points of half a cross-section, from under the sill up and over to the middle. */
-const ROWS = 9;
+
 
 function section(s: Shape, z: number, arches: boolean): [number, number][] {
   const w = s.w * (1 - 0.15 * smooth(Math.abs(z), s.l - 0.62, s.l) - 0.02 * smooth(-z, 0.5, s.l));
@@ -79,7 +79,7 @@ function stations(s: Shape, step = 0.15): number[] {
   return sorted.filter((z, i) => i === 0 || i === sorted.length - 1 || z - sorted[i - 1] > (step > 0.2 ? 0.05 : 0.018));
 }
 
-class Skin {
+export class Skin {
   pos: number[] = [];
   nor: number[] = [];
   col: number[] = [];
@@ -125,13 +125,26 @@ class Skin {
 const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
 
 function skin(s: Shape, kind: Kind, body: Skin, glass: Skin, step?: number): void {
+  const [z0, z1, z2, z3] = s.cabin;
   const zs = stations(s, step);
-  const grid = zs.map((z) => section(s, z, true).map(([x, y]) => [x, y, z]));
+  loft(zs.map((z) => section(s, z, true).map(([x, y]) => [x, y, z])), body, (j, z) => {
+    if (j === 0) return [body, BLACK];
+    if (j === 4 && s.glass.some(([a, b]) => z > a && z < b)) return [glass, GLASS];
+    if (j === 4 && kind !== 'van' && z > z1 && z < z2 && s.glass.some(([a, b]) => Math.abs(z - a) < 0.06 || Math.abs(z - b) < 0.06)) return [body, BLACK];
+    if (j >= 6 && z > z2 && z < z3) return [glass, GLASS];
+    if (j >= 6 && kind !== 'van' && z > z0 && z < z1) return [glass, GLASS];
+    return [body, PAINT];
+  });
+}
+
+/** Stretches a skin over half cross-sections, tail to nose, each a line of points from the underside up to the middle. `pick` says what each strip is made of. */
+export function loft(grid: number[][][], ends: Skin, pick: (j: number, z: number) => readonly [Skin, Rgb]): void {
+  const rows = grid[0].length;
   const normal = (i: number, j: number): number[] => {
     const a = grid[Math.max(0, i - 1)][j];
-    const b = grid[Math.min(zs.length - 1, i + 1)][j];
+    const b = grid[Math.min(grid.length - 1, i + 1)][j];
     const c = grid[i][Math.max(0, j - 1)];
-    const d = j === ROWS - 1 ? [-grid[i][j - 1][0], grid[i][j - 1][1], grid[i][j - 1][2]] : grid[i][j + 1];
+    const d = j === rows - 1 ? [-grid[i][j - 1][0], grid[i][j - 1][1], grid[i][j - 1][2]] : grid[i][j + 1];
     const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const v = [d[0] - c[0], d[1] - c[1], d[2] - c[2]];
     const n = [v[1] * u[2] - v[2] * u[1], v[2] * u[0] - v[0] * u[2], v[0] * u[1] - v[1] * u[0]];
@@ -140,18 +153,11 @@ function skin(s: Shape, kind: Kind, body: Skin, glass: Skin, step?: number): voi
   };
   const normals = grid.map((row, i) => row.map((_, j) => normal(i, j)));
   const flip = (p: number[]) => [-p[0], p[1], p[2]];
-  const [z0, z1, z2, z3] = s.cabin;
 
-  for (let i = 0; i < zs.length - 1; i++) {
-    const z = (zs[i] + zs[i + 1]) / 2;
-    for (let j = 0; j < ROWS - 1; j++) {
-      let to = body;
-      let colour: Rgb = PAINT;
-      if (j === 0) colour = BLACK;
-      else if (j === 4 && s.glass.some(([a, b]) => z > a && z < b)) [to, colour] = [glass, GLASS];
-      else if (j === 4 && kind !== 'van' && z > z1 && z < z2 && s.glass.some(([a, b]) => Math.abs(z - a) < 0.06 || Math.abs(z - b) < 0.06)) colour = BLACK;
-      else if (j >= 6 && z > z2 && z < z3) [to, colour] = [glass, GLASS];
-      else if (j >= 6 && kind !== 'van' && z > z0 && z < z1) [to, colour] = [glass, GLASS];
+  for (let i = 0; i < grid.length - 1; i++) {
+    const z = (grid[i][0][2] + grid[i + 1][0][2]) / 2;
+    for (let j = 0; j < rows - 1; j++) {
+      const [to, colour] = pick(j, z);
       const q = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]];
       const n = [normals[i][j], normals[i + 1][j], normals[i + 1][j + 1], normals[i][j + 1]];
       to.quad(q[1], q[0], q[3], q[2], n[1], n[0], n[3], n[2], colour);
@@ -159,14 +165,14 @@ function skin(s: Shape, kind: Kind, body: Skin, glass: Skin, step?: number): voi
     }
   }
   // Close off the two ends.
-  for (const [i, dir] of [[0, -1], [zs.length - 1, 1]]) {
+  for (const [i, dir] of [[0, -1], [grid.length - 1, 1]]) {
     const row = grid[i];
     const n = [0, 0, dir];
-    for (let j = 0; j < ROWS - 1; j++) {
+    for (let j = 0; j < rows - 1; j++) {
       const [a, b] = [row[j], row[j + 1]];
       const [c, d] = [flip(b), flip(a)];
-      if (dir > 0) body.quad(d, a, b, c, n, n, n, n, PAINT);
-      else body.quad(a, d, c, b, n, n, n, n, PAINT);
+      if (dir > 0) ends.quad(d, a, b, c, n, n, n, n, PAINT);
+      else ends.quad(a, d, c, b, n, n, n, n, PAINT);
     }
   }
 }

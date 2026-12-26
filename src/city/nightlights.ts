@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import type { Fleet } from '../cars/Fleet';
+import { Copter } from '../cars/Copter';
 import { SHAPES, kindOf } from '../cars/kinds';
 import { LAMP_HEAD } from './atmosphere';
 import { LIGHT } from './daylight';
+import { padLights } from './helipads';
 import { CityPlan } from './layout';
 import { Traffic } from './traffic';
 
@@ -25,13 +27,17 @@ export class NightLights {
   private readonly near: { i: number; d: number }[] = [];
   private readonly tmp = new THREE.Vector3();
 
-  constructor(plan: CityPlan, private readonly traffic: Traffic) {
-    const lamps = plan.lamps.length;
+  constructor(private readonly plan: CityPlan, private readonly traffic: Traffic) {
+    // Street lamps first, so that a lamp's number is its place in the plan; then the landing pads.
+    const pads = padLights(plan);
+    const lamps = plan.lamps.length + pads.length;
     const lampAt = new Float32Array(lamps * 4);
+    pads.forEach((l, i) => lampAt.set(l.at, (plan.lamps.length + i) * 4));
     plan.lamps.forEach((s, i) => lampAt.set([s.x + Math.cos(s.turn) * LAMP_HEAD.out, s.y + LAMP_HEAD.up, s.z - Math.sin(s.turn) * LAMP_HEAD.out, 1.5], i * 4));
     this.spots = new THREE.InstancedBufferAttribute(lampAt, 4);
     const lampWay = new THREE.InstancedBufferAttribute(new Float32Array(lamps * 2), 2);
     const lampTint = new THREE.InstancedBufferAttribute(new Float32Array(lamps * 3).map((_, i) => [1, 0.66, 0.34][i % 3]), 3);
+    pads.forEach((l, i) => lampTint.array.set(l.tint, (plan.lamps.length + i) * 3));
     this.halos = halo(this.spots, lampWay, lampTint, lamps);
 
     const n = MOST_CARS * 3;
@@ -91,7 +97,14 @@ export class NightLights {
 
   update(eye: THREE.Vector3, fleet: Fleet): void {
     this.group.visible = LIGHT.cityNight.value > 0.02;
+    const pad = LIGHT.cityPad.value;
+    pad.w = 0;
     if (!this.group.visible) return;
+    let close = 400;
+    for (const p of this.plan.pads) {
+      const d = Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z);
+      if (d < close) pad.set(p.x, p.y, p.z, 1.15 * LIGHT.cityNight.value * Math.min(1, (400 - (close = d)) / 60));
+    }
     const { traffic, near } = this;
     near.length = 0;
     traffic.spots.forEach((s, i) => {
@@ -124,7 +137,20 @@ export class NightLights {
     let pools = near.length;
     for (const l of fleet.loose) {
       const { car } = l;
-      if (!l.lit || n + 3 > MOST_CARS * 3) continue;
+      if (!l.lit || n + 5 > MOST_CARS * 3) continue;
+      if (car instanceof Copter) {
+        // Red on the left, green on the right, a white flash at the tail and a red beacon on top.
+        const t = LIGHT.cityClock.value;
+        const flash = t % 1.2 < 0.09 ? 1 : 0;
+        const beacon = Math.max(0, Math.sin(t * 5.2)) ** 3;
+        for (const [x, y, z, size, r, g, b] of [[0.94, 1.8, -4.13, 0.34, 0.95, 0.06, 0.03], [-0.94, 1.8, -4.13, 0.34, 0.05, 0.9, 0.25], [0, 2.83, -5.68, 0.9 * flash, 0.95, 0.95, 1], [0, 2.53, -1.35, 0.95 * beacon, 0.95, 0.07, 0.03], [0, 0.6, 1.42, 0.7, 0.95, 0.9, 0.78]]) {
+          const at = car.toWorld(x, y, z, this.tmp);
+          place.setXYZW(n, at.x, at.y, at.z, size);
+          way.setXY(n, 0, 0);
+          tint.setXYZ(n++, r, g, b);
+        }
+        continue;
+      }
       const { l: long, w, h } = car.shape;
       const flat = Math.hypot(car.ahead.x, car.ahead.z) || 1;
       for (const [x, z, size] of [[w * 0.68, long + 0.06, 0.62], [-w * 0.68, long + 0.06, 0.62], [0, -long - 0.06, 0.95]]) {

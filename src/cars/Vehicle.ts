@@ -21,6 +21,8 @@ export interface Controls {
   gas: number;
   steer: number;
   handbrake: boolean;
+  /** Helicopters only: -1 = down, 1 = up. */
+  lift: number;
 }
 
 const v1 = new Vector3();
@@ -43,12 +45,12 @@ export class Vehicle {
   readonly spin = new Vector3();
   readonly centre: number;
 
-  readonly controls: Controls = { gas: 0, steer: 0, handbrake: false };
+  readonly controls: Controls = { gas: 0, steer: 0, handbrake: false, lift: 0 };
   driven = false;
   /** On the end of a web: tyres slide, and it falls the right way up. */
   towed = false;
   asleep = false;
-  private still = 0;
+  protected still = 0;
 
   /** Front left, front right, rear left, rear right. */
   readonly wheels: { x: number; z: number; drop: number; roll: number; grounded: boolean; slip: number }[];
@@ -73,13 +75,22 @@ export class Vehicle {
   readonly up = new Vector3();
   readonly ahead = new Vector3();
   private readonly inertia: Vector3;
-  private readonly hull: Vector3[] = [];
+  protected readonly hull: Vector3[] = [];
+  /** Nothing of it sticks out further than this, seen from above. */
+  protected span = 3.6;
+  /** Feelers from this one on give way: they push without wrenching the whole thing round. */
+  protected soft = Infinity;
   private readonly near: number[] = [];
   private readonly posts: Pole[] = [];
 
   constructor(readonly kind: Kind, readonly paint: number) {
     const s = (this.shape = SHAPES[kind]);
-    this.centre = Math.min(0.62, s.h * 0.36);
+    this.centre = s.air?.centre ?? Math.min(0.62, s.h * 0.36);
+    if (s.air) {
+      this.wheels = [];
+      this.inertia = new Vector3(4.2, 4.6, 1.5);
+      return;
+    }
     const x = s.w - 0.13;
     this.wheels = [[x, s.axles[0]], [-x, s.axles[0]], [x, s.axles[1]], [-x, s.axles[1]]].map(([wx, z]) => ({ x: wx, z, drop: 0, roll: 0, grounded: false, slip: 0 }));
     // A box's resistance to turning, a bit larger than life so crashes stay readable.
@@ -289,15 +300,21 @@ export class Vehicle {
     }
   }
 
+  /** The spots that can touch the city. */
+  protected feelers(): readonly Vector3[] {
+    return this.hull;
+  }
+
   /** Walls, roofs and floors against the bodywork. */
-  private contacts(world: ColliderWorld): void {
-    const { near, hull, shape: s } = this;
+  protected contacts(world: ColliderWorld): void {
+    const { near, span } = this;
+    const hull = this.feelers();
     near.length = 0;
-    world.forEachNear(this.pos.x, this.pos.z, s.l + 0.6, (b) => {
+    world.forEachNear(this.pos.x, this.pos.z, span, (b) => {
       const d = world.data;
       const i = b * 6;
       if (d[i + 4] < this.pos.y - 3.5 || d[i + 1] > this.pos.y + 3.5) return;
-      if (d[i] > this.pos.x + 3.6 || d[i + 3] < this.pos.x - 3.6 || d[i + 2] > this.pos.z + 3.6 || d[i + 5] < this.pos.z - 3.6) return;
+      if (d[i] > this.pos.x + span || d[i + 3] < this.pos.x - span || d[i + 2] > this.pos.z + span || d[i + 5] < this.pos.z - span) return;
       near.push(b);
     });
     const p = v1;
@@ -308,7 +325,8 @@ export class Vehicle {
     const worstAt = new Vector3();
     const worstWay = new Vector3();
     const falling = this.vel.length();
-    for (const h of hull) {
+    for (let k = 0; k < hull.length; k++) {
+      const h = hull[k];
       p.copy(this.pos).addScaledVector(this.right, h.x).addScaledVector(this.up, h.y).addScaledVector(this.ahead, h.z);
       // The floor under this corner.
       let deep = (world.isLand(p.x, p.z) ? 0 : -1e3) - p.y;
@@ -350,6 +368,7 @@ export class Vehicle {
         }
       }
       if (deep <= 0) continue;
+      if (k >= this.soft) p.lerp(this.pos, 0.8);
       const at = this.velocityAt(p, v2);
       const into = -at.dot(n);
       if (into > 0) {
@@ -379,7 +398,7 @@ export class Vehicle {
   }
 
   /** Posts snap off when hit hard, and stop a slow car. Trees always win. */
-  private bumpPoles(poles: Poles): void {
+  protected bumpPoles(poles: Poles): void {
     const { shape: s } = this;
     for (const post of poles.near(this.pos.x, this.pos.z, this.posts)) {
       const l = this.toLocal(v1.set(post.x, this.pos.y, post.z), v2);
@@ -421,7 +440,7 @@ export class Vehicle {
   }
 
   /** In the air a car leans back towards its wheels; lying on its roof, it rolls over. */
-  private uprightHelp(dt: number): void {
+  protected uprightHelp(dt: number): void {
     const { up } = this;
     if (this.wheelsDown < 2 && (this.towed || this.driven)) {
       v1.crossVectors(up, UP);

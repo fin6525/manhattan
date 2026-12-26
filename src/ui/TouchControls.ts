@@ -6,6 +6,7 @@ const el = (id: string): HTMLElement => document.getElementById(id)!;
 
 /** What the buttons need to know to say what they do. */
 export interface TouchState {
+  /** What the player is doing, or FLY at the controls of a helicopter. */
   state: string;
   racing: boolean;
   muted: boolean;
@@ -95,8 +96,8 @@ export class TouchControls {
     if (line === this.shown) return;
     this.shown = line;
     const driving = state === 'DRIVE';
-    this.swing.textContent = driving ? 'Brake' : 'Swing';
-    this.dive.textContent = state === 'GROUND' ? 'Sprint' : state === 'WALL' ? 'Let go' : 'Dive';
+    this.swing.textContent = driving ? 'Brake' : state === 'FLY' ? 'Up' : 'Swing';
+    this.dive.textContent = state === 'FLY' ? 'Down' : state === 'GROUND' ? 'Sprint' : state === 'WALL' ? 'Let go' : 'Dive';
     this.dive.hidden = driving;
     this.horn.hidden = !driving;
     this.rocket.hidden = !armed;

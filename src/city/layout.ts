@@ -88,6 +88,13 @@ export interface Spot {
   hue: number;
 }
 
+/** A landing pad on a roof. `y` is the top of the deck. */
+export interface Pad extends Spot {
+  name: string;
+  /** Height of the roof it stands on. */
+  roof: number;
+}
+
 export interface RoofBox extends Rect {
   y0: number;
   y1: number;
@@ -97,6 +104,8 @@ export interface CityPlan {
   buildings: Building[];
   waterTowers: Spot[];
   roofBoxes: RoofBox[];
+  /** Helicopters live here. */
+  pads: Pad[];
   masts: Spot[];
   trees: Spot[];
   lamps: Spot[];
@@ -183,6 +192,7 @@ export function generateCity(seed: number): CityPlan {
     buildings: [],
     waterTowers: [],
     roofBoxes: [],
+    pads: [],
     masts: [],
     trees: [],
     lamps: [],
@@ -214,6 +224,7 @@ export function generateCity(seed: number): CityPlan {
   startingTower(plan, rng);
   plantPark(plan, rng);
   furnishStreets(plan, rng);
+  placePads(plan);
   return plan;
 }
 
@@ -527,6 +538,99 @@ function startingTower(plan: CityPlan, rng: Rng): void {
 }
 
 // ---------------------------------------------------------------------------
+// Landing pads
+// ---------------------------------------------------------------------------
+
+/** Half the width of a landing pad, and how far its deck stands above the roof. */
+export const PAD = 6.4;
+const DECK = 1.05;
+/** Two steps on the pilot's side: how far out, and how much of the height is left to go. */
+export const PAD_STEPS = [[0.4, 1 / 3], [0.8, 2 / 3]] as const;
+
+/** Where a pad is wanted. The nearest roof with room for one gets it. */
+const PADS: readonly (readonly [name: string, x: number, z: number, hue: number])[] = [
+  // In plain sight from the terrace at home.
+  ['Midtown', 112, -351, 0.05],
+  ['Uptown west', -418, -804, 0.22],
+  ['Uptown east', 416, -754, 0.38],
+  ['West side', -482, -118, 0.55],
+  ['Downtown', 331, 603, 0.72],
+  ['Southern tip', -61, 986, 0.9],
+];
+
+/**
+ * Clears a corner of six roofs and builds a pad there. Uses no random numbers and
+ * runs last, so every other roof looks the same as it would without pads.
+ */
+function placePads(plan: CityPlan): void {
+  const taken = new Set<Building>();
+  for (const [name, x, z, hue] of PADS) {
+    let best: Building | null = null;
+    let least = Infinity;
+    for (const b of plan.buildings) {
+      const t = b.tiers[b.tiers.length - 1];
+      if (b.crown !== 'none' || taken.has(b) || t.y1 < 40 || t.y1 > 125 || t.x1 - t.x0 < 19 || t.z1 - t.z0 < 19) continue;
+      const [cx, cz] = [(t.x0 + t.x1) / 2, (t.z0 + t.z1) / 2];
+      const off = Math.hypot(cx - x, cz - z);
+      if (off > least) continue;
+      // Nothing taller close by, or there is no way in.
+      let over = 0;
+      for (const o of plan.buildings) {
+        if (o === b) continue;
+        for (const q of o.tiers) if (q.y1 > t.y1 + 1 && Math.hypot(Math.max(q.x0 - cx, 0, cx - q.x1), Math.max(q.z0 - cz, 0, cz - q.z1)) < 22) over = Math.max(over, q.y1 - t.y1);
+      }
+      if (off + over * 4 < least) [best, least] = [b, off + over * 4];
+    }
+    if (!best) continue;
+    taken.add(best);
+    const t = best.tiers[best.tiers.length - 1];
+    const [w, l] = [t.x1 - t.x0, t.z1 - t.z0];
+    const long = l > w;
+    const slack = Math.max(0, Math.max(w, l) / 2 - PAD - 3);
+    // Along the longer side, where the fewest things are in the way.
+    let spot = { x: 0, z: 0 };
+    let fewest = Infinity;
+    for (const k of [0, -1, 1]) {
+      const px = (t.x0 + t.x1) / 2 + (long ? 0 : k * slack);
+      const pz = (t.z0 + t.z1) / 2 + (long ? k * slack : 0);
+      const blocked = inTheWay(plan, px, pz, t.y1);
+      const n = blocked.boxes.length + blocked.towers.length * 2;
+      if (n < fewest) [spot, fewest] = [{ x: px, z: pz }, n];
+    }
+    const { boxes, towers } = inTheWay(plan, spot.x, spot.z, t.y1);
+    plan.roofBoxes = plan.roofBoxes.filter((r) => !boxes.includes(r));
+    plan.waterTowers = plan.waterTowers.filter((s) => !towers.includes(s));
+    // Facing whichever way has the longer free run at take-off.
+    const y = t.y1 + DECK;
+    const ways = long ? [0, Math.PI] : [Math.PI / 2, -Math.PI / 2];
+    const run = ways.map((way) => freeRun(plan, spot.x, y + 6, spot.z, way));
+    plan.pads.push({ name, ...spot, y, roof: t.y1, turn: ways[run[1] > run[0] ? 1 : 0], scale: 1, hue });
+  }
+}
+
+/** Metres until something wider than a rotor stands in the way. */
+function freeRun(plan: CityPlan, x: number, y: number, z: number, way: number): number {
+  const [dx, dz] = [Math.round(Math.sin(way)), Math.round(Math.cos(way))];
+  let run = 600;
+  for (const b of plan.buildings) {
+    for (const t of b.tiers) {
+      if (t.y1 < y || t.y0 > y) continue;
+      const [near, far] = dx ? [dx > 0 ? t.x0 - x : x - t.x1, Math.max(t.z0 - z, z - t.z1)] : [dz > 0 ? t.z0 - z : z - t.z1, Math.max(t.x0 - x, x - t.x1)];
+      if (near > 0 && far < 9) run = Math.min(run, near);
+    }
+  }
+  return run;
+}
+
+function inTheWay(plan: CityPlan, x: number, z: number, roof: number): { boxes: RoofBox[]; towers: Spot[] } {
+  const room = PAD + 1.1;
+  return {
+    boxes: plan.roofBoxes.filter((r) => r.y0 === roof && r.x1 > x - room && r.x0 < x + room && r.z1 > z - room && r.z0 < z + room),
+    towers: plan.waterTowers.filter((s) => s.y === roof && Math.abs(s.x - x) < room + 2.6 && Math.abs(s.z - z) < room + 2.6),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Park and street furniture
 // ---------------------------------------------------------------------------
 
@@ -667,6 +771,16 @@ export function buildColliders(plan: CityPlan): ColliderWorld {
     });
   }
   for (const r of plan.roofBoxes) world.addBox(r.x0, r.y0, r.z0, r.x1, r.y1, r.z1, PROP);
+  for (const p of plan.pads) world.addBox(p.x - PAD, p.roof, p.z - PAD, p.x + PAD, p.y, p.z + PAD, PROP);
+  for (const p of plan.pads) {
+    // The pilot's side is -X for whoever stands on the pad facing the way it points.
+    const [ox, oz] = [-Math.cos(p.turn), Math.sin(p.turn)];
+    for (const [out, low] of PAD_STEPS) {
+      const [cx, cz] = [p.x + ox * (PAD + out / 2), p.z + oz * (PAD + out / 2)];
+      const [hx, hz] = Math.abs(ox) > 0.5 ? [out / 2, 1.2] : [1.2, out / 2];
+      world.addBox(cx - hx, p.roof, cz - hz, cx + hx, p.y - (p.y - p.roof) * low, cz + hz, PROP);
+    }
+  }
   const stack = (s: Spot, boxes: number[][]) => {
     for (const [half, low, high] of boxes) {
       const h = half * s.scale;

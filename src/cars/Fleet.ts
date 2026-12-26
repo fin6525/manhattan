@@ -3,9 +3,13 @@ import { CityPlan, Spot } from '../city/layout';
 import { Obstacle, Traffic } from '../city/traffic';
 import { ColliderWorld, LooseBodies, SMALL, makeRayHit } from '../physics/colliders';
 import { UP, angleDelta, clamp, rightOf, smoothstep, yawForward } from '../physics/math';
-import { Kind, SHAPES, kindOf, paintOf } from './kinds';
+import { Copter } from './Copter';
+import { Kind, SHAPES, kindOf, liveryOf, paintOf } from './kinds';
 import { Pole, Poles } from './poles';
 import { CAR_GRAVITY, Vehicle } from './Vehicle';
+
+/** Where a loose one belongs: in the traffic, at the kerb, or on a landing pad. */
+type Home = 'traffic' | 'parked' | 'pad';
 
 /** Any car in the city: driving in the traffic, parked, or already loose. */
 export interface CarRef {
@@ -18,7 +22,7 @@ export interface Loose {
   car: Vehicle;
   /** Where it came from, so that it can go back when nobody looks. */
   spot: Spot;
-  from: 'traffic' | 'parked';
+  from: Home;
   i: number;
   /** Its lights are on: someone is, or was, driving it. */
   lit: boolean;
@@ -50,6 +54,10 @@ const MOST = 26;
 const FORGET = 170;
 const REACH = 2.8;
 const TOW_RANGE = 150;
+/** Helicopters stand up on roofs, further from everything. */
+const TOW_FAR = 200;
+/** A helicopter left this far behind goes back to its pad. */
+const STRAY = 420;
 /**
  * A hit that changes a car's speed by this much, in m/s, sets it off: a head-on
  * crash at speed, or a long drop. Another car gives way, so less is enough then,
@@ -64,7 +72,8 @@ const CHAIN = 5.4;
 /**
  * Every car that is not simply following its lane. Hundreds of cars are cheap
  * instances until something happens to them; then they are taken out of the
- * traffic (or their parking space) and become a Vehicle with real physics.
+ * traffic (or their parking space) and become a Vehicle with real physics. The
+ * few helicopters are always loose, asleep on their pads until someone comes.
  */
 export class Fleet implements LooseBodies {
   readonly loose: Loose[] = [];
@@ -79,11 +88,11 @@ export class Fleet implements LooseBodies {
 
   /** Where the last car the player drove stands. */
   get lastDriven(): { x: number; z: number } | null {
-    return this.kept?.car.pos ?? null;
+    return this.kept && this.kept.from !== 'pad' ? this.kept.car.pos : null;
   }
 
   /** The car on the end of the web, and where the web is stuck, in its frame. */
-  towing: { item: Loose; at: Vector3; age: number; spot: { at: Vector3; yaw: number } | null; blocked: boolean; stuck: number } | null = null;
+  towing: { item: Loose; at: Vector3; age: number; spot: { at: Vector3; yaw: number } | null; blocked: boolean; over: boolean; stuck: number; hover: number } | null = null;
 
   onParked: (i: number, on: boolean) => void = () => {};
   readonly poles: Poles;
@@ -92,7 +101,7 @@ export class Fleet implements LooseBodies {
   private skip: Vehicle | null = null;
   private steps = 0;
   /** Parked cars and drivers waiting for a quiet moment to come back. */
-  private readonly away: { from: 'traffic' | 'parked'; i: number }[] = [];
+  private readonly away: { from: Home; i: number }[] = [];
   private readonly obstacles: Obstacle[] = [];
   private readonly parkedGone: Uint8Array;
   private readonly hit = makeRayHit();
@@ -106,11 +115,32 @@ export class Fleet implements LooseBodies {
     this.parkedGone = new Uint8Array(plan.cars.length);
     this.poles = new Poles(plan);
     world.bodies = this;
+    plan.pads.forEach((_, i) => this.station(i));
   }
 
   // -------------------------------------------------------------------------
   // Taking cars out, and putting them back
   // -------------------------------------------------------------------------
+
+  /** Puts a helicopter on its pad. */
+  private station(i: number): void {
+    const spot = this.plan.pads[i];
+    const car = new Copter(liveryOf(i));
+    car.park(spot.x, spot.y, spot.z, spot.turn);
+    this.loose.push({ id: this.nextId++, car, spot, from: 'pad', i, lit: false });
+  }
+
+  /** Standing where it belongs, waiting for someone. */
+  private atHome(l: Loose): boolean {
+    return l.from === 'pad' && l.car.asleep && !l.car.wrecked && Math.hypot(l.car.pos.x - l.spot.x, l.car.pos.z - l.spot.z) < 5 && Math.abs(l.car.pos.y - l.spot.y) < 3;
+  }
+
+  /** The helicopters that still fly, for the map. */
+  copters(out: { x: number; z: number }[]): { x: number; z: number }[] {
+    out.length = 0;
+    for (const { car } of this.loose) if (car instanceof Copter && !car.wrecked) out.push(car.pos);
+    return out;
+  }
 
   /** Makes a car loose, wherever it is now. */
   free(ref: CarRef): Loose {
@@ -128,7 +158,7 @@ export class Fleet implements LooseBodies {
     }
     const item: Loose = { id: this.nextId++, car, spot, from: ref.from, i: ref.i, lit: ref.from === 'traffic' };
     this.loose.push(item);
-    if (this.loose.length > MOST) this.dropFarthest(car.pos);
+    if (this.loose.length > MOST + this.plan.pads.length) this.dropFarthest(car.pos);
     return item;
   }
 
@@ -136,7 +166,7 @@ export class Fleet implements LooseBodies {
     let worst: Loose | null = null;
     let far = 0;
     for (const l of this.loose) {
-      if (l === this.mine || l === this.kept || l === this.towing?.item) continue;
+      if (l === this.mine || l === this.kept || l === this.towing?.item || l.from === 'pad') continue;
       const d = l.car.pos.distanceToSquared(from);
       if (d > far) [worst, far] = [l, d];
     }
@@ -161,13 +191,20 @@ export class Fleet implements LooseBodies {
         this.events.push({ type: 'splash', at: pos.clone().setY(-3), mine: l === this.mine });
         if (l === this.mine) this.mine = null;
         this.remove(l);
-      } else if (d > FORGET && l !== this.mine && l !== this.kept && l !== this.towing?.item) this.remove(l);
+      } else if (d > (l.from === 'pad' && !l.car.wrecked ? STRAY : FORGET) && l !== this.mine && l !== this.kept && l !== this.towing?.item && !this.atHome(l)) this.remove(l);
     }
     if (this.away.length) {
       const next = this.away.shift()!;
-      const s = next.from === 'traffic' ? this.traffic.spots[next.i] : this.plan.cars[next.i];
+      const s = next.from === 'traffic' ? this.traffic.spots[next.i] : next.from === 'pad' ? this.plan.pads[next.i] : this.plan.cars[next.i];
       let back = false;
       if (next.from === 'traffic') back = this.traffic.giveBack(next.i);
+      else if (next.from === 'pad') {
+        // A new one, when nobody is there to see it arrive and nothing is in its place.
+        if (Math.hypot(s.x - player.x, s.z - player.z) > 90 && !this.loose.some((l) => Math.hypot(l.car.pos.x - s.x, l.car.pos.z - s.z) < 10 && l.car.pos.y > s.y - 2)) {
+          this.station(next.i);
+          back = true;
+        }
+      }
       else if (Math.hypot(s.x - player.x, s.z - player.z) > FORGET * 0.8 && !this.loose.some((l) => Math.hypot(l.car.pos.x - s.x, l.car.pos.z - s.z) < 6)) {
         this.world.setSolid(this.world.parkedFrom + next.i, true);
         this.parkedGone[next.i] = 0;
@@ -255,10 +292,11 @@ export class Fleet implements LooseBodies {
   /** The car nearest to the middle of the view that a web could reach. */
   aim(from: Vector3, view: Vector3): CarRef | null {
     const found: { ref: CarRef; score: number }[] = [];
+    let far = TOW_RANGE;
     const look = (ref: CarRef, x: number, y: number, z: number) => {
       const [dx, dy, dz] = [x - from.x, y - from.y, z - from.z];
       const d = Math.hypot(dx, dy, dz);
-      if (d > TOW_RANGE || d < 5.5) return;
+      if (d > (ref.from === 'loose' ? far : TOW_RANGE) || d < 5.5) return;
       const facing = (dx * view.x + dy * view.y + dz * view.z) / d;
       // A car up close fills more of the view, so it may be further off the middle.
       if (facing < 0.955 - 0.6 / d) return;
@@ -276,7 +314,11 @@ export class Fleet implements LooseBodies {
         if (!this.parkedGone[i] && Math.abs(s.x - from.x) < TOW_RANGE && Math.abs(s.z - from.z) < TOW_RANGE) look({ from: 'parked', i }, s.x, 0.8, s.z);
       });
     }
-    for (const l of this.loose) if (l !== this.mine) look({ from: 'loose', i: l.id }, l.car.pos.x, l.car.pos.y, l.car.pos.z);
+    for (const l of this.loose) {
+      if (l === this.mine) continue;
+      far = l.from === 'pad' ? TOW_FAR : TOW_RANGE;
+      look({ from: 'loose', i: l.id }, l.car.pos.x, l.car.pos.y, l.car.pos.z);
+    }
     found.sort((p, q) => p.score - q.score);
     for (const f of found.slice(0, 4)) {
       if (!this.centreOf(f.ref, this.a)) continue;
@@ -296,6 +338,8 @@ export class Fleet implements LooseBodies {
     if (this.towing?.item === item) this.towing = null;
     item.car.towed = false;
     item.car.driven = item.lit = true;
+    // Climbing in while it hangs on the web: the rotor catches it before it falls far.
+    if (item.car instanceof Copter && item.car.height > 1.5) item.car.revs = Math.max(item.car.revs, 0.9);
     item.car.wake();
     this.mine = this.kept = item;
     return item;
@@ -318,20 +362,32 @@ export class Fleet implements LooseBodies {
   /** Puts a loose car down somewhere else, on its wheels, and clears wrecks out of its way. */
   put(item: Loose, x: number, z: number, yaw: number, speed = 0): void {
     item.car.place(x, 0, z, yaw, Math.sin(yaw) * speed, Math.cos(yaw) * speed);
-    for (const l of [...this.loose]) if (l !== item && Math.hypot(l.car.pos.x - x, l.car.pos.z - z) < 9) this.remove(l);
+    for (const l of [...this.loose]) if (l !== item && l.car.pos.y < 6 && Math.hypot(l.car.pos.x - x, l.car.pos.z - z) < 9) this.remove(l);
   }
 
-  /** Steps out: finds a clear spot beside the car and leaves it rolling. */
-  leave(out: Vector3): void {
+  /** Steps out: finds a clear spot beside the car and leaves it rolling. True if there was only air to step into. */
+  leave(out: Vector3): boolean {
     const item = this.mine;
-    if (!item) return;
+    if (!item) return false;
     const { car } = item;
     car.driven = false;
+    car.controls.lift = 0;
     car.controls.gas = car.controls.steer = 0;
     car.controls.handbrake = item.lit = false;
     this.mine = null;
     const s = car.shape;
     this.skip = car;
+    if (car instanceof Copter && car.height > 2.2) {
+      // Out of the pilot's door, whatever is below.
+      this.skip = null;
+      const way = Math.sign(s.seat[0]);
+      car.toWorld(way * (s.w + 1), 0.5, 0.5, out);
+      this.a.copy(out).setY(out.y + 1);
+      this.world.pushOutOfWalls(this.a, 0.42, out.y + 0.1, out.y + 1.8, this.n, { y: 0 });
+      out.x = this.a.x;
+      out.z = this.a.z;
+      return true;
+    }
     for (const [x, z] of [[s.w + 0.62, 0.1], [-s.w - 0.62, 0.1], [s.w + 0.62, -1.2], [-s.w - 0.62, -1.2], [0, -s.l - 0.7], [0, s.l + 0.7]]) {
       car.toWorld(x, 0, z, out);
       out.y = this.world.groundAt(out.x, out.z, car.pos.y + 0.7);
@@ -339,13 +395,21 @@ export class Fleet implements LooseBodies {
       const clear = this.world.pushOutOfWalls(this.a, 0.42, out.y + 0.4, out.y + 1.8, this.n, { y: 0 }) === 0;
       if (clear && Math.abs(out.y - (car.pos.y - car.centre)) < 2.5) {
         this.skip = null;
-        return;
+        return false;
       }
     }
     // Hemmed in on all sides: climb out onto the roof.
     this.skip = null;
     car.toWorld(0, s.h, -0.2, out);
     out.y = Math.max(out.y, this.topAt(out.x, out.z, 1e4, 0));
+    return false;
+  }
+
+  /** The player is suddenly somewhere else: what they flew does not fall out of the sky. */
+  bringHome(): void {
+    const item = this.mine;
+    if (item?.car instanceof Copter && item.car.height > 2.2) this.remove(item);
+    this.mine = item && this.loose.includes(item) ? item : null;
   }
 
   // -------------------------------------------------------------------------
@@ -363,7 +427,8 @@ export class Fleet implements LooseBodies {
     car.toLocal(me.pos, this.a);
     const s = car.shape;
     const at = new Vector3(clamp(this.a.x, -s.w, s.w) * 0.8, s.h * 0.72, clamp(this.a.z, -s.l, s.l) * 0.62);
-    this.towing = { item, at, age: 0, spot: me.standing ? this.landing(me, car) : null, blocked: false, stuck: 0 };
+    this.towing = { item, at, age: 0, spot: me.standing ? this.landing(me, car) : null, blocked: false, over: false, stuck: 0, hover: 0 };
+    if (!this.towing.spot) this.towing.hover = this.openAir(me);
     car.vel.y += 2.4;
     if (item.from === 'parked') this.events.push({ type: 'alarm', id: item.id });
     return item;
@@ -385,7 +450,9 @@ export class Fleet implements LooseBodies {
   /** A flat, empty place near the player that a car fits in, side-on, nearest to where they look. */
   private landing(me: Puller, car: Vehicle): { at: Vector3; yaw: number } | null {
     const { world } = this;
-    const s = car.shape;
+    const { air, w: wide, l: half } = car.shape;
+    // A helicopter needs room for its skids. The tail may stick out over an edge, but not into a wall.
+    const s = air ? { w: air.skids[0] + 0.1, l: air.skids[1] + 0.35 } : { w: wide, l: half };
     const dir = new Vector3();
     const across = new Vector3();
     for (const reach of [3.2, 4.2, 5.4, 7]) {
@@ -417,6 +484,14 @@ export class Fleet implements LooseBodies {
           // Either way round will do: take the smaller turn.
           let yaw = Math.atan2(v.x, v.z);
           if (Math.abs(angleDelta(car.yaw, yaw)) > Math.PI / 2) yaw += Math.PI;
+          if (air) {
+            const fits = (at: number) => [2.6, 3.8, 5, 5.8].every((d) => {
+              this.a.set(cx - Math.sin(at) * d, floor + 1.6, cz - Math.cos(at) * d);
+              return world.pushOutOfWalls(this.a, 0.45, floor + 1.35, floor + 2.6, this.n, { y: 0 }) === 0;
+            });
+            if (!fits(yaw)) yaw += Math.PI;
+            if (!fits(yaw)) continue;
+          }
           return { at: new Vector3(cx, floor + car.centre + 0.25, cz), yaw };
         }
       }
@@ -424,18 +499,35 @@ export class Fleet implements LooseBodies {
     return null;
   }
 
+  /** With nowhere to put it down, it hangs in the air in front of you, or wherever there is room. As an angle from where you look. */
+  private openAir(me: Puller): number {
+    const from = this.a.copy(me.pos).setY(me.pos.y + 0.5);
+    for (const off of [0, 0.5, -0.5, 1, -1, 1.6, -1.6, 2.3, -2.3, Math.PI]) {
+      if (!this.world.raycast(from, yawForward(me.yaw + off, this.b), 9, null, 1.2, SMALL)) return off;
+    }
+    return 0;
+  }
+
   private haul(dt: number, me: Puller): void {
     const t = this.towing!;
     const { car } = t.item;
     t.age += dt;
     const { a: goal, b: gap, c: want } = this;
-    if (me.standing && !t.spot && this.steps % 30 === 0) t.spot = this.landing(me, car);
+    if (!t.spot && this.steps % 30 === 0) {
+      if (me.standing) t.spot = this.landing(me, car);
+      if (!t.spot) t.hover = this.openAir(me);
+    }
+    const flies = car instanceof Copter;
     if (t.spot && (!me.standing || Math.hypot(t.spot.at.x - me.pos.x, t.spot.at.z - me.pos.z) > 9 || Math.abs(t.spot.at.y - me.feet) > 3)) t.spot = me.standing ? this.landing(me, car) : null;
     if (t.spot) goal.copy(t.spot.at);
     else {
-      yawForward(me.yaw, goal).multiplyScalar(6.5).add(me.pos);
-      goal.y += 0.4;
+      // A helicopter hangs close enough to climb in.
+      yawForward(me.yaw + t.hover, goal).multiplyScalar(flies ? 3.4 : 6.5).add(me.pos);
+      goal.y += flies ? 0.3 : 0.4;
     }
+    // A helicopter lines itself up before it comes down, or the tail sweeps things off the roof.
+    const askew = flies && t.spot ? Math.abs(angleDelta(car.yaw, t.spot.yaw)) : 0;
+    if (askew > 0.09) goal.y += 1.9;
     gap.subVectors(goal, car.pos);
     const far = gap.length();
     const flat = Math.hypot(gap.x, gap.z);
@@ -443,17 +535,22 @@ export class Fleet implements LooseBodies {
     if (this.steps % 5 === 0) {
       t.blocked = far > 2.5 && this.world.raycast(car.pos, this.d.copy(gap).divideScalar(far), far - 0.5, this.hit, 0.75, SMALL);
       this.n.copy(this.hit.normal);
+      // High enough to go across, and then down?
+      t.over = t.blocked && (car.pos.y > 520 || (flat > 1 && !this.world.raycast(car.pos, this.d.copy(gap).setY(0).divideScalar(flat), flat, null, 0.9, SMALL)));
       // Give up rather than wedge it somewhere for ever.
       t.stuck = car.vel.lengthSq() < 4 && far > 3 ? t.stuck + 1 : 0;
     }
     const lifting = gap.y > 0.9 || t.blocked;
-    if (t.blocked || gap.y > Math.max(3, flat * 1.2)) {
+    // Right above it there is only one way to go.
+    const above = flat < 1.4 && gap.y < 0;
+    if (t.over && gap.y < 0 && !above) want.set(gap.x, 0, gap.z).multiplyScalar(Math.min(30, 2 + flat * 1.6) / flat);
+    else if ((t.blocked && !above) || gap.y > Math.max(3, flat * 1.2)) {
       // Straight up the front of the building first, then in over the edge.
       want.set(0, 27, 0);
       if (t.blocked && this.hit.normal.y === 0) want.addScaledVector(this.hit.normal, 2.4);
       else want.addScaledVector(gap.setY(0), 5 / Math.max(5, flat));
     } else {
-      const pace = Math.min(36, Math.sqrt(2 * 20 * far) + 1.2);
+      const pace = Math.min(flies ? 28 : 36, Math.sqrt(2 * 20 * far) + 1.2);
       want.copy(gap).multiplyScalar(pace / Math.max(far, 0.01));
       if (flat > 6 && gap.y > -4 && lifting) want.y += 5;
     }
@@ -466,13 +563,14 @@ export class Fleet implements LooseBodies {
     car.vel.addScaledVector(this.d, dt * 0.86);
     const pull = this.d.length();
     if (pull > 0.1) car.shove(car.toWorld(t.at.x, t.at.y, t.at.z, this.a), this.d.divideScalar(pull), pull * dt * 0.14);
-    if (t.spot && far < 14) {
-      const off = angleDelta(car.yaw, t.spot.yaw);
-      car.spin.y += (off * 9 - car.spin.y * 5) * dt * smoothstep(14 - far, 0, 7);
+    if (far < 14 && (t.spot || flies)) {
+      // Without a place to stand, side-on to you, with the door on your side.
+      const off = angleDelta(car.yaw, t.spot?.yaw ?? Math.atan2(car.pos.x - me.pos.x, car.pos.z - me.pos.z) - Math.PI / 2);
+      car.spin.y += (off * 9 - car.spin.y * 5) * dt * smoothstep(14 - far, 0, 7) * (flies ? 1.5 : 1);
     }
     car.wake();
 
-    const there = t.spot && flat < 0.45 && Math.abs(goal.y - car.pos.y) < 1.1;
+    const there = t.spot && flat < 0.45 && Math.abs(goal.y - car.pos.y) < (flies ? 0.5 : 1.1) && askew < 0.09;
     if (there || t.stuck > 26 || (t.spot && t.age > 14)) {
       car.towed = false;
       if (there) {
@@ -502,7 +600,7 @@ export class Fleet implements LooseBodies {
       for (let j = i + 1; j < this.loose.length; j++) {
         const [p, q] = [this.loose[i].car, this.loose[j].car];
         if (p.asleep && q.asleep) continue;
-        const r = p.shape.l + q.shape.l + 0.8;
+        const r = Math.max(p.shape.l, p.shape.air?.tail ?? 0) + Math.max(q.shape.l, q.shape.air?.tail ?? 0) + 0.8;
         if (p.pos.distanceToSquared(q.pos) < r * r) this.collide(p, q);
       }
     }
@@ -514,7 +612,7 @@ export class Fleet implements LooseBodies {
         this.events.push({ type: 'crash', at, force: worst.force, mine: l === this.mine });
         if (l.from === 'parked' && l !== this.mine && worst.force > 2.5) this.events.push({ type: 'alarm', id: l.id });
       }
-      if (worst.force > (BLOW[worst.what] - WORN * l.car.damage) * (l === this.mine ? this.tough : 1)) this.light(l, 0.05);
+      if (worst.force > (BLOW[worst.what] - WORN * l.car.damage) * (l === this.mine ? this.tough * (l.car instanceof Copter ? 1.2 : 1) : l.car.towed ? 2 : 1)) this.light(l, 0.05);
     }
     for (const l of [...this.loose]) {
       if (l.car.fuse < 0) continue;
@@ -556,14 +654,16 @@ export class Fleet implements LooseBodies {
     }
     for (const l of this.loose) {
       const { car } = l;
-      if (l === this.mine || car.pos.distanceTo(from) > far + 4) continue;
+      if (l === this.mine || car.pos.distanceTo(from) > far + 6.5) continue;
       const o = car.toLocal(from, this.a);
       const s = car.shape;
-      const span: [number, number] = [0, near];
-      slab(o.x, dir.dot(car.right), -s.w, s.w, span);
-      slab(o.y, dir.dot(car.up), 0, s.h, span);
-      slab(o.z, dir.dot(car.ahead), -s.l, s.l, span);
-      if (span[0] < span[1]) [near, ref] = [span[0], { from: 'loose', i: l.id }];
+      for (const [w, y0, y1, z0, z1] of s.air ? [this.boxOf(s, 0), this.boxOf(s, 1)] : [[s.w, 0, s.h, -s.l, s.l]]) {
+        const span: [number, number] = [0, near];
+        slab(o.x, dir.dot(car.right), -w, w, span);
+        slab(o.y, dir.dot(car.up), y0, y1, span);
+        slab(o.z, dir.dot(car.ahead), z0, z1, span);
+        if (span[0] < span[1]) [near, ref] = [span[0], { from: 'loose', i: l.id }];
+      }
     }
     return ref ? { ref, distance: near } : null;
   }
@@ -767,8 +867,9 @@ export class Fleet implements LooseBodies {
   // For the player to stand on and bump into
   // -------------------------------------------------------------------------
 
-  /** A car as two boxes: the body, and the cabin on top. */
+  /** A car as two boxes: the body, and the cabin on top. Or a helicopter: the cabin, and the tail. */
   private boxOf(s: Vehicle['shape'], k: number): readonly [number, number, number, number, number] {
+    if (s.air) return k === 0 ? [s.w, 0.1, s.h, -1.7, s.l - 0.1] : [0.2, s.air.boom[0], s.air.boom[1], -s.air.tail, -1.7];
     return k === 0 ? [s.w, 0.1, s.h * 0.64, -s.l, s.l] : [s.w * s.roof, s.h * 0.64, s.h, s.cabin[1] - 0.15, s.cabin[2] + 0.2];
   }
 
@@ -778,7 +879,8 @@ export class Fleet implements LooseBodies {
     for (const l of this.loose) {
       const { car } = l;
       if (car === this.skip || car === this.mine?.car || car.towed) continue;
-      if (Math.abs(car.pos.x - x) > 3.6 || Math.abs(car.pos.z - z) > 3.6) continue;
+      const far = car.shape.air ? 6.4 : 3.6;
+      if (Math.abs(car.pos.x - x) > far || Math.abs(car.pos.z - z) > far) continue;
       // Straight down through the car, in its own frame.
       const o = car.toLocal(this.c.set(x, car.pos.y + 5, z), this.d);
       const [dx, dy, dz] = [-car.right.y, -car.up.y, -car.ahead.y];
@@ -812,7 +914,8 @@ export class Fleet implements LooseBodies {
     for (const l of this.loose) {
       const { car } = l;
       if (car === this.skip || car === this.mine?.car || car.towed) continue;
-      if (Math.abs(car.pos.x - pos.x) > 4 || Math.abs(car.pos.z - pos.z) > 4 || Math.abs(car.pos.y - (yLow + yHigh) / 2) > 4) continue;
+      const far = car.shape.air ? 6.8 : 4;
+      if (Math.abs(car.pos.x - pos.x) > far || Math.abs(car.pos.z - pos.z) > far || Math.abs(car.pos.y - (yLow + yHigh) / 2) > 4) continue;
       for (let k = 0; k < 2; k++) {
         const [w, y0, y1, z0, z1] = this.boxOf(car.shape, k);
         for (const y of [yLow + 0.02, (yLow + yHigh) / 2, yHigh]) {
@@ -839,7 +942,7 @@ export class Fleet implements LooseBodies {
           if (deep > deepest) {
             deepest = deep;
             normal.copy(this.b);
-            topOut.y = car.pos.y - car.centre + car.shape.h * (k ? 1 : 0.64);
+            topOut.y = car.pos.y - car.centre + y1;
             this.hitBody = this.loose.indexOf(l);
           }
         }

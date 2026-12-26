@@ -28,7 +28,7 @@ const SLIDERS: Slider[] = [
 
 const FLAGS: { key: FlagKey; label: string }[] = [
   { key: 'timePasses', label: 'Time passes by itself' },
-  { key: 'firstPerson', label: 'First person on foot and in cars' },
+  { key: 'firstPerson', label: 'First person on foot and at the controls' },
   { key: 'speedLines', label: 'Speed lines while swinging' },
   { key: 'autoRelease', label: 'Webs let go by themselves' },
   { key: 'autoChain', label: 'Holding Space or Swing fires the next web' },

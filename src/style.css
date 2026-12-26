@@ -678,7 +678,11 @@ legend {
 .legend {
   display: flex;
   flex-direction: column;
-  width: 210px;
+  width: 236px;
+  max-height: min(82vh, 860px);
+  padding: 3px;
+  margin: -3px;
+  overflow-y: auto;
 }
 
 #map-about {
@@ -709,21 +713,33 @@ legend {
   background: var(--tint, #ffffff);
 }
 
+#map-heli {
+  margin: 16px 0 2px;
+  font-size: 16px;
+  line-height: 1.35;
+}
+
+#map-pads {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 14px;
+}
+
 #map-courses span {
   float: right;
   color: var(--soft);
 }
 
 @media (max-height: 900px) {
-  .legend :is(#map-places, #map-courses) button {
+  .legend :is(#map-places, #map-courses, #map-pads) button {
     padding: 3.5px 0;
     font-size: 15px;
   }
   .legend #map-about {
     margin: 6px 0 8px;
   }
-  #map-left {
-    margin-top: 12px;
+  :is(#map-left, #map-heli) {
+    margin-top: 10px;
   }
   #map-courses {
     margin-bottom: 12px;
@@ -733,12 +749,12 @@ legend {
   }
 }
 
-:is(#map-places, #map-courses) {
+:is(#map-places, #map-courses, #map-pads) {
   padding: 0;
   list-style: none;
 }
 
-:is(#map-places, #map-courses) button {
+:is(#map-places, #map-courses, #map-pads) button {
   width: 100%;
   padding: 7px 0;
   font-size: 16px;
@@ -749,14 +765,17 @@ legend {
 }
 
 @media (hover: hover) {
-  :is(#map-places, #map-courses) button:hover {
+  :is(#map-places, #map-courses, #map-pads) button:hover {
     text-decoration: underline;
     text-underline-offset: 4px;
   }
 }
 
 #map-close {
+  position: sticky;
+  bottom: 0;
   margin-top: auto;
+  background: #0c1114;
 }
 
 #map-go {
@@ -1197,7 +1216,7 @@ legend {
   padding: calc(10px + var(--top)) calc(10px + var(--right)) calc(10px + var(--bottom)) calc(10px + var(--left));
 }
 
-.touch :is(#map-places, #map-courses) button {
+.touch :is(#map-places, #map-courses, #map-pads) button {
   min-height: 44px;
   padding: 0;
   font-size: 16px;
@@ -1241,7 +1260,7 @@ legend {
 }
 
 /* There is less room for the list here, so what people look for comes first. */
-.touch :is(#map-left, #map-courses) {
+.touch :is(#map-left, #map-courses, #map-heli, #map-pads) {
   order: 1;
   margin-top: 0;
 }

@@ -85,7 +85,7 @@ export class PlayerController {
   /** In the apartment: no webs, no wall runs, and a ceiling. */
   indoors = false;
   /** At the wheel: which way the car is turned, and its steering, -1 to 1. */
-  readonly seat = { turn: new Quaternion(), steer: 0 };
+  readonly seat = { turn: new Quaternion(), steer: 0, flying: false };
   /** Where a web is pulling a car from, and with which hand. */
   pulling: Vector3 | null = null;
   pullHand = 1;
@@ -258,12 +258,13 @@ export class PlayerController {
   }
 
   /** Where the seat is now, and how it moves. `hips` is a world position. */
-  ride(hips: Vector3, vel: Vector3, turn: Quaternion, steer: number): void {
+  ride(hips: Vector3, vel: Vector3, turn: Quaternion, steer: number, flying = false): void {
     this.prev.copy(this.pos);
     this.pos.copy(hips);
     this.vel.copy(vel);
     this.seat.turn.copy(turn);
     this.seat.steer = steer;
+    this.seat.flying = flying;
     this.heading.set(0, 0, 1).applyQuaternion(turn).setY(0);
     if (this.heading.lengthSq() < 1e-3) this.heading.set(0, 0, 1);
     this.heading.normalize();

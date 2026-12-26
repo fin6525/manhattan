@@ -176,7 +176,8 @@ function hang(rng: Rng, plan: CityPlan, path: readonly Node[], mode: Mode, skip:
 function ledge(plan: CityPlan, x: number, z: number, dz: number): { x: number; y: number; z: number } | null {
   const free = (px: number, pz: number, b: Building) =>
     !plan.roofBoxes.some((q) => px > q.x0 - 2.5 && px < q.x1 + 2.5 && pz > q.z0 - 2.5 && pz < q.z1 + 2.5) &&
-    !plan.waterTowers.some((s) => Math.hypot(s.x - px, s.z - pz) < 5) && b.crown === 'none';
+    !plan.waterTowers.some((s) => Math.hypot(s.x - px, s.z - pz) < 5) &&
+    !plan.pads.some((s) => Math.hypot(s.x - px, s.z - pz) < 13) && b.crown === 'none';
   let best: { x: number; y: number; z: number } | null = null;
   let score = -1;
   for (const b of plan.buildings) {

@@ -6,7 +6,8 @@ import type { Spot } from '../city/layout';
  *
  * Cars face +Z; the driver sits on the left, which is +X.
  */
-export type Kind = 'saloon' | 'cab' | 'suv' | 'coupe' | 'van';
+export type Kind = 'saloon' | 'cab' | 'suv' | 'coupe' | 'van' | 'heli';
+/** The ones on the road. */
 export const KINDS: readonly Kind[] = ['saloon', 'cab', 'suv', 'coupe', 'van'];
 
 type Line = readonly (readonly [z: number, y: number])[];
@@ -37,6 +38,24 @@ export interface Shape {
   push: number;
   power: number;
   grip: number;
+
+  /** Only for helicopters: everything about the parts that a car does not have. */
+  air?: Air;
+}
+
+export interface Air {
+  /** Height of the centre of mass. */
+  centre: number;
+  /** How far back the tail reaches; `l` is only the cabin. And its lower and upper edge. */
+  tail: number;
+  boom: readonly [number, number];
+  /** Main rotor: length of a blade, and height. */
+  rotor: number;
+  mast: number;
+  /** Half the distance between the skids, and half their length. */
+  skids: readonly [number, number];
+  /** Top speeds in m/s: forwards, backwards, up and down. */
+  pace: { ahead: number; back: number; up: number; down: number };
 }
 
 const saloon: Shape = {
@@ -75,6 +94,17 @@ export const SHAPES: Record<Kind, Shape> = {
     tyre: 0.36, axles: [1.88, -1.75], seat: [0.42, 0.92, 0.92],
     mass: 2300, push: 6.2, power: 85, grip: 0.85,
   },
+  // Its body has a model of its own, in helicopter.ts.
+  heli: {
+    l: 2.25, w: 0.82, h: 2.25, top: [], belt: [], glass: [],
+    sill: 0.6, cabin: [-9, -1.4, 1.5, 9], roof: 1,
+    tyre: 0, axles: [0, 0], seat: [-0.36, 1.06, 0.42],
+    mass: 1250, push: 0, power: 0, grip: 0,
+    air: {
+      centre: 1.25, tail: 5.6, boom: [1.3, 1.95], rotor: 4.75, mast: 2.86, skids: [0.98, 1.4],
+      pace: { ahead: 50, back: 16, up: 15, down: 14 },
+    },
+  },
 };
 
 /** A car's `hue` in the plan also decides what it is. */
@@ -82,6 +112,9 @@ export function kindOf(s: Spot): Kind {
   const { hue } = s;
   return hue < 0.32 ? 'cab' : hue < 0.56 ? 'saloon' : hue < 0.74 ? 'suv' : hue < 0.88 ? 'coupe' : 'van';
 }
+
+const LIVERY = [0xb3201c, 0xe4e1d8, 0x17406b, 0xf0a818, 0x1f6b5a, 0x1b1d20];
+export const liveryOf = (i: number): number => LIVERY[i % LIVERY.length];
 
 const PAINT = [0x15171a, 0x24282d, 0x8e9499, 0xd9dad6, 0xb9bdc0, 0x3b4550, 0x6b1f1a, 0x1d3a50, 0x6b6a5e];
 const LOUD = [0x9c1c16, 0x15171a, 0xc8781a, 0x1f4f8a, 0xd9dad6, 0x2f6b4a];

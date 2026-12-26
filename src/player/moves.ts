@@ -406,6 +406,25 @@ export function drive(p: Pose, steer: number, time: number, lookYaw: number, loo
   }
 }
 
+/** At the controls of a helicopter: the stick in the right hand, the lever for up and down in the left. */
+export function fly(p: Pose, steer: number, time: number, lookYaw: number, lookPitch: number): void {
+  p.hip.set(0, 0, 0);
+  p.set('hips', -10, 0, 0);
+  p.set('spine', 4 + Math.sin(time * 1.6) * 0.5, 0, steer * 2);
+  p.set('chest', 5, 0, 0);
+  p.set('head', 3 + lookPitch * 0.6, lookYaw * 0.55, 0);
+  elbow.set(-0.7, -1, -0.3);
+  placeHand(p, 'R', steer * 0.05, 0.19 + Math.sin(time * 2.3) * 0.004, 0.42, elbow);
+  elbow.set(0.6, -0.8, -0.6);
+  placeHand(p, 'L', 0.29, 0.06, 0.31, elbow);
+  for (const side of SIDES) {
+    const s = side === 'L' ? 1 : -1;
+    p.set(`leg${side}`, -78, s * -3, s * 6);
+    p.set(`shin${side}`, 50);
+    p.set(`foot${side}`, 8);
+  }
+}
+
 /** Over a ledge, `t` from 0 to 1. */
 export function vault(p: Pose, t: number): void {
   p.copy(baked.haul).blend(baked.press, smoothstep(t, 0.05, 0.5)).blend(baked.step, smoothstep(t, 0.55, 1));

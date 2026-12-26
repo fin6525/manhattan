@@ -345,7 +345,7 @@ export class Avatar {
       case 'zip':
         return moves.zip(pose, time);
       case 'drive':
-        return moves.drive(pose, p.seat.steer, time, look.yaw, look.pitch);
+        return (p.seat.flying ? moves.fly : moves.drive)(pose, p.seat.steer, time, look.yaw, look.pitch);
       case 'perch':
         return moves.perch(pose, time, look.yaw, look.pitch);
       case 'swing':

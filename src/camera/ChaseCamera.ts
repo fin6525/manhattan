@@ -86,6 +86,7 @@ export class ChaseCamera {
     const flat = Math.hypot(p.vel.x, p.vel.z);
     const airborne = p.state === 'SWING' || p.state === 'AIR' || p.state === 'ZIP';
     const driving = p.state === 'DRIVE';
+    const flying = driving && p.seat.flying;
     const rolling = p.state === 'GROUND' && p.recovery > 0 && p.recoveryKind === 'roll';
     const hop = p.state === 'AIR' && this.inside > 0 && !p.diving && p.airTime < 1.5;
     const within = this.first && (driving || (p.state === 'GROUND' && !rolling) || p.footing || hop) && p.vaultProgress === null;
@@ -99,7 +100,7 @@ export class ChaseCamera {
     if (driving && within) {
       // Turns with the car, and looks ahead again when the mouse rests.
       if (this.wasDriving) this.yaw += angleDelta(this.wasFacing, facing);
-      if (this.idle > 1.1 && flat > 2) {
+      if (this.idle > 1.1 && (flat > 2 || flying)) {
         const ease = smoothstep(this.idle, 1.1, 2);
         this.yaw += angleDelta(this.yaw, facing) * damp(3 * ease, dt);
         this.pitch += (-0.05 - this.pitch) * damp(2 * ease, dt);
@@ -107,11 +108,11 @@ export class ChaseCamera {
     } else if (driving) {
       // Behind the car as soon as the mouse rests, and looking back when reversing.
       const along = p.vel.x * p.heading.x + p.vel.z * p.heading.z;
-      if (this.idle > 0.7 && flat > 1.5) {
-        const goal = Math.atan2(p.heading.x, p.heading.z) + (along < -2 ? Math.PI : 0);
+      if (this.idle > 0.7 && (flat > 1.5 || flying)) {
+        const goal = Math.atan2(p.heading.x, p.heading.z) + (along < -2 && !flying ? Math.PI : 0);
         const ease = smoothstep(this.idle, 0.7, 1.5);
-        this.yaw += angleDelta(this.yaw, goal) * damp(3.4 * ease * smoothstep(flat, 1, 7), dt);
-        this.pitch += (-0.13 - this.pitch) * damp(1.6 * ease, dt);
+        this.yaw += angleDelta(this.yaw, goal) * damp(3.4 * ease * (flying ? 0.75 : smoothstep(flat, 1, 7)), dt);
+        this.pitch += ((flying ? -0.2 : -0.13) - this.pitch) * damp(1.6 * ease, dt);
       }
     } else if (this.idle > 0.8 && flat > 8 && p.state !== 'WALL') {
       const ease = smoothstep(this.idle, 0.8, 2) * (airborne ? 1.5 : 0.9);
@@ -129,7 +130,7 @@ export class ChaseCamera {
 
     // The pivot trails the player a little, so speed is something you can see.
     chest.copy(at);
-    chest.y += driving ? 0.95 : BODY.chest;
+    chest.y += flying ? 1.5 : driving ? 0.95 : BODY.chest;
     pivot.x = lerp(pivot.x, chest.x, damp(15, dt));
     pivot.z = lerp(pivot.z, chest.z, damp(15, dt));
     // Arriving on a roof from below, catch up fast, or the parapet hides the player.
@@ -149,7 +150,9 @@ export class ChaseCamera {
     dir.y = Math.sin(pitch);
 
     // Pull back as speed builds.
-    const boom = driving ? 6.6 + 1.6 * smoothstep(speed, 8, 45) : p.indoors ? 3.1 : 4.2 + 2.3 * smoothstep(speed, 6, 55) + (p.state === 'SWING' ? 0.4 : 0);
+    // Closer in near the ground, where trees and walls would be in between.
+    const room = flying ? at.y - world.groundAt(at.x, at.z, at.y) : 0;
+    const boom = flying ? 10 + 4 * smoothstep(room, 3, 14) + 4 * smoothstep(speed, 10, 50) : driving ? 6.6 + 1.6 * smoothstep(speed, 8, 45) : p.indoors ? 3.1 : 4.2 + 2.3 * smoothstep(speed, 6, 55) + (p.state === 'SWING' ? 0.4 : 0);
     this.boom = lerp(this.boom, boom, damp(3, dt));
     want.copy(pivot).addScaledVector(dir, -this.boom);
     // Sit a little high, so the player is below the middle and the way ahead is clear.
@@ -197,7 +200,8 @@ export class ChaseCamera {
       this.q.setFromAxisAngle(UP, facing).invert();
       this.q.premultiply(this.car);
       this.tilt.slerp(this.q, damp(16, dt));
-      this.q2.identity().slerp(this.tilt, inside);
+      // A helicopter leans a lot; all of it would be too much of a good thing.
+      this.q2.identity().slerp(this.tilt, inside * (flying ? 0.7 : 1));
       camera.up.applyQuaternion(this.q2);
       dir.applyQuaternion(this.q2);
     } else this.tilt.identity();

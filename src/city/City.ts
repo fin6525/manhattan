@@ -8,6 +8,7 @@ import { Atmosphere, bakeShade, installFog, ShadeMaps } from './atmosphere';
 import { Apartment } from './apartment';
 import { buildBuildings } from './buildings';
 import { buildGround } from './ground';
+import { buildPads } from './helipads';
 import { buildColliders, CityPlan, generateCity } from './layout';
 import { createBuildingMaterials } from './materials';
 import { LIGHT } from './daylight';
@@ -63,7 +64,7 @@ export class City {
     this.steam = new Steam(this.plan.vents);
     this.home = new Apartment(shade);
     scene.add(this.home.group);
-    scene.add(buildBuildings(this.plan, createBuildingMaterials(shade, anisotropy)), this.ground.group, this.props.group, this.cars.group, this.steam.mesh, this.lights.group, this.explosions.mesh, this.rockets.group);
+    scene.add(buildBuildings(this.plan, createBuildingMaterials(shade, anisotropy)), this.ground.group, this.props.group, this.cars.group, this.steam.mesh, this.lights.group, this.explosions.mesh, this.rockets.group, buildPads(this.plan, shade, anisotropy));
   }
 
   /** `hour` is the time of day, 0 to 24. */

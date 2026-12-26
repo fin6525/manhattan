@@ -98,7 +98,7 @@ export class Hud {
     this.shown += (p.speed * 2.23694 - this.shown) * Math.min(1, dt * 12);
     const speed = String(Math.round(this.shown));
     const altitude = String(Math.max(0, Math.round(p.altitude)));
-    const state = p.indoors ? 'HOME' : p.state === 'GROUND' ? (p.onStreet ? 'STREET' : 'ROOF') : p.state === 'DRIVE' ? 'DRIVING' : p.state;
+    const state = p.indoors ? 'HOME' : p.state === 'GROUND' ? (p.onStreet ? 'STREET' : 'ROOF') : p.state === 'DRIVE' ? (p.seat.flying ? 'FLYING' : 'DRIVING') : p.state;
     const time = clockFace(hour);
     if (time !== this.told) this.clock.textContent = this.told = time;
     const line = `${speed} ${altitude} ${state}`;

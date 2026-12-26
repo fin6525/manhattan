@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CityAudio, Listener } from './audio/CityAudio';
 import { ChaseCamera } from './camera/ChaseCamera';
+import { Copter } from './cars/Copter';
 import { CarRef, Puller } from './cars/Fleet';
 import { KINDS } from './cars/kinds';
 import { Challenges } from './challenges/Challenges';
@@ -8,6 +9,7 @@ import { RingView } from './challenges/RingView';
 import type { Course } from './challenges/courses';
 import { City } from './city/City';
 import { CLOSET, FRONT_DOOR, HOME, STAGE, STREET_DOOR, inside } from './city/home';
+import type { Pad } from './city/layout';
 import { BODY, FIXED_DT, tuning } from './config';
 import { APPLE, HANDHELD, STANDALONE, touching } from './device';
 import { makeRayHit } from './physics/colliders';
@@ -68,7 +70,7 @@ class Game {
   private sound: { ctx: AudioContext; city: CityAudio } | null = null;
   private muted = false;
   private quietAt = Infinity;
-  private readonly ear: Listener = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vy: 0, vz: 0, airborne: false, indoors: 0, car: null, squeal: { slide: 0, near: 0 } };
+  private readonly ear: Listener = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vy: 0, vz: 0, airborne: false, indoors: 0, car: null, rotor: null, squeal: { slide: 0, near: 0 } };
 
   /** The world moves while playing, and also while the drawer is open. */
   private running = false;
@@ -94,6 +96,7 @@ class Game {
   private readonly aimedAt = new THREE.Vector3();
   /** The web between a hand and a car. */
   private towStrand: WebStrand | null = null;
+  private readonly copters: { x: number; z: number }[] = [];
   /** Climbing into the seat: from where, and how far along. */
   private readonly boardFrom = new THREE.Vector3();
   private boarding = 1;
@@ -151,6 +154,7 @@ class Game {
     this.map.onGo = (x, z) => this.go(x, z);
     this.map.onHome = () => this.goHome();
     this.map.onCourse = (course) => this.goTo(course);
+    this.map.onPad = (pad) => this.goToPad(pad);
     hud.onMap = () => this.toggleMap(true);
     hud.onDress = () => this.toggleWardrobe(true);
     this.wardrobe.onClose = () => this.toggleWardrobe(false);
@@ -166,6 +170,9 @@ class Game {
     this.input.onView = () => {
       if (!this.running) return;
       tuning.firstPerson = !tuning.firstPerson;
+      const mine = this.city.fleet.mine;
+      // Out through the windscreen, not over your shoulder.
+      if (mine && tuning.firstPerson) [this.camera.yaw, this.camera.pitch] = [mine.car.yaw, -0.05];
       this.viewed = true;
       this.panel.sync();
     };
@@ -258,7 +265,7 @@ class Game {
   private go(x: number, z: number): boolean {
     if (this.player.surfaceAt(x, z) === null) return false;
     this.dropChallenge();
-    this.leaveCar(false);
+    this.vacate();
     this.player.teleport(x, z, this.camera.yaw);
     this.backToGame();
     return true;
@@ -267,10 +274,26 @@ class Game {
   /** To the start of a challenge, ready to press E. */
   private goTo(course: Course): void {
     this.dropChallenge();
-    this.leaveCar(false);
+    this.vacate();
     const { x, y, z, yaw } = course.start;
     this.player.respawn(x, y, z, yaw);
     this.backToGame();
+  }
+
+  /** Onto a landing pad, beside the pilot's door. */
+  private goToPad(pad: Pad): void {
+    this.dropChallenge();
+    this.vacate();
+    const [s, c] = [Math.sin(pad.turn), Math.cos(pad.turn)];
+    const [x, z] = [-3.3, 1.5];
+    this.player.respawn(pad.x + x * c + z * s, pad.y, pad.z - x * s + z * c, pad.turn + 1.95);
+    this.backToGame();
+  }
+
+  /** Out of whatever the player sits in, because they are about to be somewhere else. */
+  private vacate(): void {
+    this.city.fleet.bringHome();
+    this.leaveCar(false);
   }
 
   private goHome(): void {
@@ -295,7 +318,7 @@ class Game {
     const { x, y, z, yaw } = course.start;
     if (course.mode === 'car') this.seat(course, x, z, yaw, 0);
     else {
-      this.leaveCar(false);
+      this.vacate();
       this.placing = true;
       player.respawn(x, y, z, yaw);
     }
@@ -308,6 +331,7 @@ class Game {
   private seat(course: Course, x: number, z: number, yaw: number, speed: number): void {
     const { player, camera } = this;
     const { fleet } = this.city;
+    if (fleet.mine?.car instanceof Copter) this.vacate();
     if (!fleet.mine) {
       fleet.lend(course.lend, x, z, yaw);
       player.sit();
@@ -330,7 +354,7 @@ class Game {
     const to = challenges.back;
     if (!to) return;
     if (challenges.current!.mode === 'car') return this.seat(challenges.current!, to.x, to.z, to.yaw, challenges.next ? 9 : 0);
-    this.leaveCar(false);
+    this.vacate();
     this.placing = true;
     if (to.flying) player.launch(to.x, to.y, to.z, to.yaw, 17);
     else player.respawn(to.x, to.y, to.z, to.yaw);
@@ -349,7 +373,8 @@ class Game {
   private raceStep(): void {
     const { challenges, player } = this;
     const { mine } = this.city.fleet;
-    if (mine) challenges.step(FIXED_DT, this.carWas, mine.car.pos, true);
+    // Flying over it is not the way to win either kind.
+    if (mine) challenges.step(FIXED_DT, this.carWas, mine.car.pos, challenges.current?.mode === 'web' || !(mine.car instanceof Copter));
     else challenges.step(FIXED_DT, player.prev, player.pos, false);
     if (mine) this.carWas.copy(mine.car.pos);
   }
@@ -528,7 +553,8 @@ class Game {
     const course = this.start ?? challenges.again;
     const go: Use | null = course && !challenges.busy ? { words: this.start ? `Start ${course.name}` : 'Try again', act: () => this.begin(course) } : null;
     if (player.state === 'DRIVE') {
-      this.use = go ?? { words: 'Get out', act: () => this.leaveCar(true) };
+      const up = mine instanceof Copter && mine.height > 2.2;
+      this.use = (up ? null : go) ?? { words: up ? 'Jump out' : 'Get out', act: () => this.leaveCar(true) };
       return;
     }
     const near = (p: { x: number; z: number; reach: number }, y: number) => Math.hypot(pos.x - p.x, pos.z - p.z) < p.reach && Math.abs(player.altitude - y) < 1.2;
@@ -539,7 +565,7 @@ class Game {
     else if (near(STREET_DOOR, 0.15)) this.use = { words: 'Take the lift home', act: () => this.lift(true) };
     else if (player.state === 'GROUND' || player.state === 'AIR') {
       const car = fleet.nearest(pos, player.altitude);
-      if (car && fleet.towing?.item.id !== car.i) this.use = { words: 'Get in', act: () => this.board(car) };
+      if (car && (fleet.towing?.item.id !== car.i || this.isCopter(car))) this.use = { words: 'Get in', act: () => this.board(car) };
     }
     if (player.indoors || fleet.towing) return;
     this.tmp.copy(pos);
@@ -561,7 +587,7 @@ class Game {
     const off = Math.abs(Math.atan2(Math.sin(car.yaw - camera.yaw), Math.cos(car.yaw - camera.yaw)));
     if (off > 2.2 || tuning.firstPerson) camera.yaw = car.yaw;
     this.sound?.city.cue('door');
-    this.sound?.city.cue('start');
+    if (!(car instanceof Copter)) this.sound?.city.cue('start');
   }
 
   private leaveCar(stand: boolean): void {
@@ -569,7 +595,9 @@ class Game {
     const mine = city.fleet.mine;
     if (!mine) return;
     this.tmp2.copy(mine.car.vel);
-    city.fleet.leave(this.tmp);
+    const falling = city.fleet.leave(this.tmp);
+    // Well clear of it: it is about to come down as well.
+    if (falling) this.tmp2.addScaledVector(mine.car.right, -7).setY(Math.max(4, this.tmp2.y + 5));
     if (stand) {
       player.stand(this.tmp, this.tmp2);
       this.stepEase = 0;
@@ -686,7 +714,7 @@ class Game {
   /** Back home, where every game begins. */
   reset(): void {
     this.dropChallenge();
-    this.leaveCar(false);
+    this.vacate();
     this.city.rockets.clear();
     const { x, y, z, yaw } = this.city.plan.home;
     this.player.respawn(x, y, z, yaw);
@@ -792,8 +820,8 @@ class Game {
     if (this.running && tuning.timePasses) tuning.hour = (tuning.hour + (dt * 24) / (tuning.dayLength * 60)) % 24;
     this.city.update(dt, this.time, tuning.hour, camera.camera.position, this.at);
     this.hud.update(dt, player, tuning.hour);
-    if (touching()) this.touch.update({ state: player.state, racing: this.challenges.busy, muted: this.muted, armed: this.armed, first: tuning.firstPerson });
-    if (this.started) this.map.update(dt, { x: this.at.x, z: this.at.z, yaw: camera.yaw, car: fleet.mine ? null : fleet.lastDriven });
+    if (touching()) this.touch.update({ state: player.seat.flying && player.state === 'DRIVE' ? 'FLY' : player.state, racing: this.challenges.busy, muted: this.muted, armed: this.armed, first: tuning.firstPerson });
+    if (this.started) this.map.update(dt, { x: this.at.x, z: this.at.z, yaw: camera.yaw, car: fleet.mine ? null : fleet.lastDriven, copters: fleet.copters(this.copters) });
     if (this.running) this.listen(dt);
     this.panel.tick(dt, () => this.stats());
   }
@@ -824,6 +852,7 @@ class Game {
       c.gas = keys.moveY;
       c.steer = -keys.moveX;
       c.handbrake = keys.web || this.challenges.phase === 'count';
+      c.lift = (keys.web ? 1 : 0) - (keys.dive ? 1 : 0);
     }
     if (fleet.loose.length) {
       this.shareWithFleet();
@@ -835,7 +864,7 @@ class Game {
     if (fleet.mine) {
       const { car } = fleet.mine;
       const [x, y, z] = car.shape.seat;
-      player.ride(car.toWorld(x, y, z, this.tmp), car.vel, car.turn, car.steering / 0.62);
+      player.ride(car.toWorld(x, y, z, this.tmp), car.vel, car.turn, car.steering / 0.62, car instanceof Copter);
     } else if (fleet.towing && player.state === 'GROUND' && player.speed < 0.6) {
       // Turn to face the car on the web.
       this.tmp.subVectors(fleet.towing.item.car.pos, player.pos).setY(0);
@@ -875,11 +904,15 @@ class Game {
     }
   }
 
+  private isCopter(ref: CarRef | null): boolean {
+    return ref?.from === 'loose' && this.city.fleet.loose.find((l) => l.id === ref.i)?.car instanceof Copter;
+  }
+
   private showHints(dt: number): void {
     const { player, hud, use, aimed } = this;
     const { fleet } = this.city;
     const target = this.running && aimed ? fleet.centreOf(aimed, this.aimedAt) : null;
-    this.marker.update(dt, target, this.camera.camera);
+    this.marker.update(dt, target, this.camera.camera, this.isCopter(aimed) ? 3.1 : 1.5);
     if (!this.running) return hud.setHints([]);
     const hints: [string, string][] = [];
     if (this.challenges.busy) {
@@ -890,12 +923,16 @@ class Game {
     }
     if (player.state === 'DRIVE') {
       // The controls, for as long as it takes to read them.
-      if (player.stateTime < 9) hints.push(['W A S D', 'Drive'], ['Space', 'Handbrake'], ['H', 'Horn']);
+      const flying = fleet.mine?.car instanceof Copter;
+      if (player.stateTime < (flying ? 14 : 9)) {
+        if (flying) hints.push(['Space', 'Up'], ['Shift', 'Down'], ['W A S D', 'Fly']);
+        else hints.push(['W A S D', 'Drive'], ['Space', 'Handbrake'], ['H', 'Horn']);
+      }
       hints.push(['E', use?.words ?? 'Get out']);
     } else {
       if (use) hints.push(['E', use.words]);
       if (fleet.towing) hints.push(['Q', 'Let go']);
-      else if (target) hints.push(['Q', 'Pull this car']);
+      else if (target) hints.push(['Q', this.isCopter(aimed) ? 'Pull this helicopter' : 'Pull this car']);
       // Until each has been tried once. On a touch screen both are always there.
       if (this.armed && !touching()) {
         if (!this.gun.used) hints.push(['F', 'Fire a rocket']);
@@ -920,7 +957,14 @@ class Game {
     ear.indoors += ((player.indoors ? smoothstep(HOME.front - at.z, -0.5, 4.5) : 0) - ear.indoors) * damp(6, dt);
     const { fleet } = this.city;
     const mine = fleet.mine?.car;
-    ear.car = mine ? { speed: mine.forwardSpeed, gas: mine.controls.gas, sporty: clamp((mine.shape.push - 6) / 5.5, 0, 1), horn: this.input.horn } : null;
+    // The loudest rotor around: yours, or one still running down.
+    ear.rotor = null;
+    for (const { car } of fleet.loose) {
+      if (!(car instanceof Copter) || car.revs < 0.02) continue;
+      const near = car === mine ? 0 : car.pos.distanceTo(at);
+      if (!ear.rotor || near < ear.rotor.near) ear.rotor = { revs: car.revs, load: car.load, near, speed: car === mine ? Math.abs(car.forwardSpeed) : 0 };
+    }
+    ear.car = mine && !(mine instanceof Copter) ? { speed: mine.forwardSpeed, gas: mine.controls.gas, sporty: clamp((mine.shape.push - 6) / 5.5, 0, 1), horn: this.input.horn } : null;
     ear.squeal.slide = 0;
     for (const { car } of fleet.loose) {
       if (car.asleep || car.slide < 2) continue;

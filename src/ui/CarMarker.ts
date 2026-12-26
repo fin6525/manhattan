@@ -28,7 +28,7 @@ export class CarMarker {
     this.group.visible = false;
   }
 
-  update(dt: number, target: THREE.Vector3 | null, eye: THREE.PerspectiveCamera): void {
+  update(dt: number, target: THREE.Vector3 | null, eye: THREE.PerspectiveCamera, size = 1.5): void {
     this.shown += ((target ? 1 : 0) - this.shown) * damp(target ? 14 : 10, dt);
     this.group.visible = this.shown > 0.02;
     if (!this.group.visible) return;
@@ -42,7 +42,7 @@ export class CarMarker {
     const d = this.at.distanceTo(eye.position);
     const pixel = Math.tan((eye.fov * Math.PI) / 360);
     // As big as the car, but never too small to see.
-    const half = Math.max(1.5, d * pixel * 0.035) * this.pop;
+    const half = Math.max(size, d * pixel * 0.035) * this.pop;
     const arm = Math.min(half * 0.36, d * pixel * 0.028);
     this.corners.forEach((m, i) => {
       const [x, y] = [[1, 1], [-1, 1], [-1, -1], [1, -1]][i];

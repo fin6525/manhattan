@@ -1,18 +1,20 @@
 import * as THREE from 'three';
-import { ShadeMaps, cityLit } from '../city/atmosphere';
+import { ShadeMaps, cityLit, inTheAir } from '../city/atmosphere';
 import { clamp, lerp, smoothstep } from '../physics/math';
 import { LIGHT } from '../city/daylight';
 import { ColliderWorld } from '../physics/colliders';
 import { Bit, Bits, Skids } from './effects';
+import { Copter } from './Copter';
 import { Fleet, Loose } from './Fleet';
-import { Kind } from './kinds';
+import { CREAM, TAIL_BLADE, TAIL_HUB, helicopterModel, rotorModel, tailRotorModel } from './helicopter';
+import { Kind, SHAPES } from './kinds';
 import { CarModel, carModel, wheelModel } from './model';
 import { Hit, Vehicle } from './Vehicle';
 
 /** The meshes of one loose car. Its bodywork is its own, so it can be dented. */
 class Shell {
   readonly group = new THREE.Group();
-  private readonly body: THREE.Mesh;
+  protected readonly body: THREE.Mesh;
   private readonly glass: THREE.Mesh;
   private readonly wheels: THREE.Object3D[] = [];
   private readonly bodyStart: Float32Array;
@@ -24,7 +26,7 @@ class Shell {
   /** Seconds since it burnt out, or -1. */
   burning = -1;
 
-  constructor(readonly item: Loose, model: CarModel, wheel: THREE.BufferGeometry, paint: THREE.Material, glass: THREE.Material) {
+  constructor(readonly item: Loose, model: CarModel, wheel: THREE.BufferGeometry | null, paint: THREE.Material, glass: THREE.Material) {
     const { car } = item;
     const own = model.body.clone();
     const c = own.attributes.color;
@@ -47,7 +49,7 @@ class Shell {
     own.computeBoundingSphere();
     own.boundingSphere!.radius += 0.5;
     this.group.add(this.body, this.glass);
-    for (const w of car.wheels) {
+    if (wheel) for (const w of car.wheels) {
       const steer = new THREE.Group();
       const m = new THREE.Mesh(wheel, paint);
       m.castShadow = m.receiveShadow = true;
@@ -160,11 +162,68 @@ class Shell {
   }
 }
 
+interface Rotors {
+  main: THREE.BufferGeometry;
+  tail: THREE.BufferGeometry;
+  /** What turning blades blur into. */
+  blur: THREE.BufferGeometry;
+  tailBlur: THREE.BufferGeometry;
+}
+
+/** A helicopter: the same dentable shell, with things that turn. */
+class Bird extends Shell {
+  private readonly main = new THREE.Group();
+  private readonly tail = new THREE.Group();
+  private readonly haze: THREE.MeshBasicMaterial;
+
+  constructor(item: Loose, model: CarModel, rotors: Rotors, paint: THREE.Material, glass: THREE.Material) {
+    super(item, model, null, paint, glass);
+    const own = new THREE.Color(item.car.paint);
+    if (own.r * 0.3 + own.g * 0.6 + own.b * 0.1 > 0.4) {
+      const c = this.body.geometry.attributes.color;
+      for (let i = 0; i < c.count; i++) if (Math.abs(c.getX(i) - CREAM[0]) < 1e-4 && Math.abs(c.getZ(i) - CREAM[2]) < 1e-4) c.setXYZ(i, 0.02, 0.06, 0.14);
+    }
+    const { air } = item.car.shape;
+    this.haze = inTheAir(new THREE.MeshBasicMaterial({ color: 0x16181a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+    this.main.position.set(0, air!.mast, 0);
+    this.tail.position.set(TAIL_HUB.x, TAIL_HUB.y, TAIL_HUB.z);
+    for (const [at, blades, blur] of [[this.main, rotors.main, rotors.blur], [this.tail, rotors.tail, rotors.tailBlur]] as const) {
+      const solid = new THREE.Mesh(blades, paint);
+      solid.castShadow = solid.receiveShadow = true;
+      const soft = new THREE.Mesh(blur, this.haze);
+      soft.renderOrder = 4;
+      at.add(solid, soft);
+      this.group.add(at);
+    }
+  }
+
+  override dispose(): void {
+    super.dispose();
+    this.haze.dispose();
+  }
+
+  override sync(back: number): void {
+    super.sync(back);
+    const { revs, blades } = this.item.car as Copter;
+    this.main.rotation.y = blades;
+    this.tail.rotation.x = blades * 4.3;
+    this.haze.opacity = 0.2 * revs * revs;
+    for (const r of [this.main, this.tail]) r.children[1].visible = revs > 0.15;
+  }
+
+  override burn(): void {
+    super.burn();
+    this.main.visible = this.tail.visible = false;
+  }
+}
+
 /** Draws the loose cars, and everything that flies off them. */
 export class FleetView {
   readonly group = new THREE.Group();
   private readonly shells = new Map<number, Shell>();
   private readonly models = new Map<Kind, { car: CarModel; wheel: THREE.BufferGeometry }>();
+  private readonly bird: CarModel = helicopterModel();
+  private readonly rotors: Rotors;
   private readonly paint: THREE.Material;
   private readonly glass: THREE.Material;
   private readonly pane: THREE.Material;
@@ -176,7 +235,7 @@ export class FleetView {
   constructor(private readonly fleet: Fleet, private readonly world: ColliderWorld, maps: ShadeMaps) {
     this.paint = cityLit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.25, side: THREE.DoubleSide }), maps, 'loose-car', {
       declarations: 'uniform float cityCabin;',
-      detail: 'if (cityCabin > 0.0) { if (vColor.r > 1.4 && distance(cityPos, cityHead.xyz) < 1.2) discard; vec3 inward = normalize((vec4(normal, 0.0) * viewMatrix).xyz); totalEmissiveRadiance += (diffuseColor.rgb * 0.3 + 0.016) * cityCabin * smoothstep(2.4, 0.6, distance(cityPos, cameraPosition)) * (0.5 + 0.5 * dot(inward, vec3(0.2, 0.96, 0.2))); } totalEmissiveRadiance += max(vColor.rgb - 1.4, 0.0) * (vColor.b > vColor.r ? 0.12 : 0.55 + 1.5 * cityNight); if (max(vColor.r, max(vColor.g, vColor.b)) < 0.1) { roughnessFactor = 0.75; metalnessFactor = 0.0; }',
+      detail: 'if (cityCabin > 0.0) { if (!gl_FrontFacing && distance(cityPos, cameraPosition) < 2.6) { diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.075, 0.077, 0.082), 0.88); roughnessFactor = 0.8; metalnessFactor = 0.0; } if (vColor.r > 1.4 && distance(cityPos, cityHead.xyz) < 1.2) discard; vec3 inward = normalize((vec4(normal, 0.0) * viewMatrix).xyz); totalEmissiveRadiance += (diffuseColor.rgb * 0.3 + 0.016) * cityCabin * smoothstep(2.4, 0.6, distance(cityPos, cameraPosition)) * (0.5 + 0.5 * dot(inward, vec3(0.2, 0.96, 0.2))); } totalEmissiveRadiance += max(vColor.rgb - 1.4, 0.0) * (vColor.b > vColor.r ? 0.12 : 0.55 + 1.5 * cityNight); if (max(vColor.r, max(vColor.g, vColor.b)) < 0.1) { roughnessFactor = 0.75; metalnessFactor = 0.0; }',
     });
     this.glass = cityLit(
       new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, roughness: 0.05, metalness: 0.5, depthWrite: false, side: THREE.DoubleSide }), maps, 'loose-glass',
@@ -187,6 +246,19 @@ export class FleetView {
       { detail: 'if (vColor.a > 0.6) { diffuseColor.a = 0.5; roughnessFactor = 0.5; diffuseColor.rgb *= 0.7 + 0.6 * step(0.5, fract(sin(dot(floor(cityPos * 26.0), vec3(12.9, 78.2, 37.7))) * 43758.5)); }' },
     );
     this.group.add(this.bits.mesh, this.skids.mesh);
+    const reach = SHAPES.heli.air!.rotor;
+    this.rotors = {
+      main: rotorModel(),
+      tail: tailRotorModel(),
+      blur: new THREE.RingGeometry(0.5, reach, 40, 1).rotateX(-Math.PI / 2).translate(0, -0.03, 0),
+      tailBlur: new THREE.RingGeometry(0.1, TAIL_BLADE, 24, 1).rotateY(Math.PI / 2),
+    };
+  }
+
+  private shellOf(item: Loose): Shell {
+    if (item.car instanceof Copter) return new Bird(item, this.bird, this.rotors, this.paint, this.glass);
+    const m = this.prepare(item.car.kind);
+    return new Shell(item, m.car, m.wheel, this.paint, this.glass);
   }
 
   /** Builds the car models one by one, so none has to be built mid-game. */
@@ -200,7 +272,8 @@ export class FleetView {
   warmUp(): () => void {
     const m = this.prepare('saloon');
     const item: Loose = { id: 0, car: new Vehicle('saloon', 0xffffff), spot: { x: 0, y: 0, z: 0, turn: 0, scale: 1, hue: 0 }, from: 'parked', i: 0, lit: false };
-    const shells = [this.glass, this.pane].map((glass) => new Shell(item, m.car, m.wheel, this.paint, glass));
+    const shells: Shell[] = [this.glass, this.pane].map((glass) => new Shell(item, m.car, m.wheel, this.paint, glass));
+    shells.push(new Bird({ ...item, car: new Copter(0xffffff) }, this.bird, this.rotors, this.paint, this.glass));
     for (const s of shells) {
       s.group.visible = false;
       this.group.add(s.group);
@@ -224,8 +297,7 @@ export class FleetView {
       seen.add(item.id);
       let shell = this.shells.get(item.id);
       if (!shell) {
-        const m = this.prepare(item.car.kind);
-        shell = new Shell(item, m.car, m.wheel, this.paint, this.glass);
+        shell = this.shellOf(item);
         this.shells.set(item.id, shell);
         this.group.add(shell.group);
       }
@@ -235,6 +307,7 @@ export class FleetView {
       if (item.car.wrecked && shell.burning < 0) shell.burn();
       shell.light(item.lit);
       this.trail(item.car, item.id, dt);
+      if (item.car instanceof Copter) this.wash(item.car, dt);
       if (shell.burning >= 0) this.flames(shell, dt);
     }
     for (const [id, shell] of this.shells) {
@@ -252,9 +325,12 @@ export class FleetView {
     head.w = mine?.lit ? 11 * smoothstep(night, 0.1, 0.8) : 0;
     if (mine) {
       const { car } = mine;
-      const at = car.toWorld(0, car.shape.h * 0.46, car.shape.l + 0.1, this.p).addScaledVector(car.vel, -back);
-      head.set(at.x, at.y, at.z, head.w);
-      LIGHT.cityHeadWay.value.copy(car.ahead).addScaledVector(car.up, -0.055).normalize();
+      const flies = car instanceof Copter;
+      const at = (flies ? car.toWorld(0, 0.5, 1.5, this.p) : car.toWorld(0, car.shape.h * 0.46, car.shape.l + 0.1, this.p)).addScaledVector(car.vel, -back);
+      head.set(at.x, at.y, at.z, head.w * (flies ? 2.2 : 1));
+      // A helicopter's lamp points at the ground ahead, whichever way it leans.
+      if (flies) LIGHT.cityHeadWay.value.copy(car.ahead).setY(0).normalize().setY(-0.75).normalize();
+      else LIGHT.cityHeadWay.value.copy(car.ahead).addScaledVector(car.up, -0.055).normalize();
     }
   }
 
@@ -287,6 +363,19 @@ export class FleetView {
     }
   }
 
+  /** Dust and spray thrown outwards by a rotor close to the ground. */
+  private wash(car: Copter, dt: number): void {
+    const k = car.revs * car.revs * smoothstep(car.height, 11, 1.5);
+    if (k < 0.05 || Math.random() > dt * 46 * k) return;
+    const a = Math.random() * Math.PI * 2;
+    const [x, z] = [Math.sin(a), Math.cos(a)];
+    const out = 2.6 + Math.random() * 2.4;
+    const { pos } = car;
+    const low = pos.y - car.centre - car.height;
+    const wet = !this.world.isLand(pos.x, pos.z);
+    this.bits.puff(Bit.Dust, pos.x + x * out, low + 0.15, pos.z + z * out, x * 7 * k, 0.5, z * 7 * k, 0.8, wet ? 0.85 : 0.5, 0.5 + 0.5 * k);
+  }
+
   /** Tyre marks and smoke, and steam from a wrecked engine. */
   private trail(car: Vehicle, id: number, dt: number): void {
     const s = car.shape;
@@ -298,7 +387,7 @@ export class FleetView {
       if (sliding && w.slip > 4 && Math.random() < dt * 26) this.bits.puff(Bit.Smoke, at.x, floor + 0.15, at.z, car.vel.x * 0.25, 0.4, car.vel.z * 0.25, 0.5, 0.62);
     });
     if (!car.wrecked && car.damage > 0.4 && Math.random() < dt * lerp(4, 20, car.damage)) {
-      const at = car.toWorld((Math.random() - 0.5) * s.w, s.h * 0.62, s.l * 0.72, this.p);
+      const at = s.air ? car.toWorld(0, 2.4, -1.6, this.p) : car.toWorld((Math.random() - 0.5) * s.w, s.h * 0.62, s.l * 0.72, this.p);
       this.bits.puff(Bit.Smoke, at.x, at.y, at.z, car.vel.x * 0.75, 1.3, car.vel.z * 0.75, 0.35, car.damage > 0.75 ? 0.1 : 0.55);
     }
   }

@@ -2,7 +2,7 @@
 
 **Play it now: <https://fin6525.github.io/manhattan/>** (on a computer, iPhone or iPad)
 
-An original open-city game for the browser. Wake up in your own apartment on the 32nd floor, walk out onto the terrace and jump. Swing between buildings on real rope physics, climb them by hand, take any car for a drive, crash it, blow it up with the rocket launcher on your back, or throw a web at one and pull it up to your roof. The sun moves, sets and comes back up, and at night the city lights its windows, shops, street lamps and headlights. Race the clock, too: six new challenges wait around the city every time you load the game. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
+An original open-city game for the browser. Wake up in your own apartment on the 32nd floor, walk out onto the terrace and jump. Swing between buildings on real rope physics, climb them by hand, take any car for a drive, fly one of six helicopters off a rooftop, crash them, blow them up with the rocket launcher on your back, or throw a web at a car or a helicopter and pull it to you. The sun moves, sets and comes back up, and at night the city lights its windows, shops, street lamps and headlights. Race the clock, too: six new challenges wait around the city every time you load the game. Built with Vite, TypeScript and Three.js. Everything you see and hear is generated in code; there are no models, images or sound files.
 
 ## Run it on your own computer
 
@@ -31,13 +31,13 @@ Use your normal browser, not VS Code's built-in preview, because the preview can
 | Key | What it does |
 | --- | --- |
 | **Space** | Hold to swing, let go to launch. A web never lets go by itself: keep holding and you swing back and forth (W pumps the swing). Tap in the air to zip forward. On a roof, street or wall, jump off (keep holding and the first web follows). With no wall above you, zips to a roof edge you are looking at. |
-| **W A S D** | Run, climb and steer. You start at a walk and build up to a run. In a swing, W drives forward and S pulls in for height. |
+| **W A S D** | Run, climb, steer, drive and fly. You start at a walk and build up to a run. In a swing, W drives forward and S pulls in for height. |
 | **Shift** | Sprint on the ground, dive in the air. A dive curves towards where you look. In a swing, lets out rope for a deeper arc. |
 | **Mouse** | Look and aim. The arrow keys work too, for playing on a trackpad. |
-| **E** | Get in or out of the car next to you, change clothes at the wardrobe, take the lift at your front door or at the street door. Start a challenge. The bottom of the screen says what it would do. |
-| **Q** or click | Throw a web at the car in the orange brackets. It comes to you, up the side of a building if need be. Press again to let go. |
+| **E** | Get in or out of the car or helicopter next to you, change clothes at the wardrobe, take the lift at your front door or at the street door. Start a challenge. The bottom of the screen says what it would do. |
+| **Q** or click | Throw a web at the car or helicopter in the orange brackets. It comes to you, up the side of a building if need be. Press again to let go. |
 | **F** or right click | Fire the rocket launcher at whatever is behind the dot in the middle of the picture. Hold it down to keep firing. Not indoors, and not at the wheel. |
-| **V** | First person, on foot and in cars. Swinging, climbing and rolling go back to the view from behind for as long as they last. |
+| **V** | First person, on foot, in cars and in helicopters. Swinging, climbing and rolling go back to the view from behind for as long as they last. |
 | **M** | Map. Click a spot, or pick a place from the list, to go there. The game waits while it is open. |
 | **R** | Go home. In a challenge: back to the last ring |
 | **X** | Give up a challenge |
@@ -51,10 +51,10 @@ The on-screen controls appear by themselves on a touch screen. They press the sa
 
 | On the screen | Same as | What it does |
 | --- | --- | --- |
-| Stick, left thumb | **W A S D** | Run, climb, steer and drive. It moves to wherever your thumb lands on the left. |
+| Stick, left thumb | **W A S D** | Run, climb, steer, drive and fly. It moves to wherever your thumb lands on the left. |
 | Drag anywhere else | **Mouse** | Look and aim. Also works with the thumb that is holding a button, so you can hold Swing and steer. |
-| **Swing** (**Brake** in a car) | **Space** | Hold to swing, let go to launch, tap to zip. In a car, the handbrake. |
-| **Dive** (**Sprint** on the ground, **Let go** on a wall) | **Shift** | |
+| **Swing** (**Brake** in a car, **Up** in a helicopter) | **Space** | Hold to swing, let go to launch, tap to zip. In a car, the handbrake. |
+| **Dive** (**Sprint** on the ground, **Let go** on a wall, **Down** in a helicopter) | **Shift** | |
 | **Horn**, in a car | **H** | |
 | **Rocket** | **F** | Fires at the dot in the middle |
 | White buttons with words | **E**, **Q**, **R**, **X** | Get in, Pull this car, Start, Back to the last ring, Give up. They show up when there is something to do. You can also tap the car in the brackets. |
@@ -63,7 +63,7 @@ The on-screen controls appear by themselves on a touch screen. They press the sa
 
 It plays upright or sideways; sideways shows more. For the full screen, tap **Share** in Safari, then **Add to Home Screen**, and open it from there. No sound? Check that the iPhone is not on silent.
 
-### In a car, at home and in the challenges
+### In a car or helicopter, at home and in the challenges
 
 **Driving:** W and S for the pedals, A and D to steer, Space for the handbrake, H for the horn, E to get out (at any speed). The camera settles behind the car when you leave the mouse alone.
 
@@ -75,11 +75,19 @@ It plays upright or sideways; sideways shows more. For the full screen, tap **Sh
 | SUV | 4.7 s | 93 mph | |
 | Van | 6.2 s | 83 mph | Heaviest: wins most arguments |
 
-**Explosions:** a rocket blows up any car it hits. So does a crash that is hard enough: running into a wall at about 40 mph, or into another car at a combined 50. A battered car goes off sooner, a car right next to an explosion goes off too, and in a challenge yours can take more. If you are in it you are thrown clear; there is no health to lose. A blast also throws you about, which makes a rocket at your feet a way up.
+**Flying:** six rooftops have a landing pad with a helicopter on it. The nearest, **Midtown**, is on the roof south-east of your terrace; the maps mark all six with an H, and the list on the big map puts you beside any of them.
+
+- Press E at the door to get in. **Space** goes up, **Shift** goes down, **W** and **S** fly forwards and back, **A** and **D** turn. Let go of everything and it hovers on the spot.
+- To land, hold Shift. It slows down by itself near the ground, so every landing is a soft one. E gets you out; in the air, E jumps, and the helicopter falls without you.
+- A web pulls one off its pad from up to 200 m away. It flies up and over whatever is in between and settles beside you. With no room to land it hangs in front of you, and you can climb straight in.
+- Top speed is about 110 mph and the ceiling is 430 m. Hitting a wall at about 40 mph or more blows it up; brushing one more slowly only knocks you back.
+- Leave one far behind, wreck it or sink it, and a new one is waiting on its pad when you come back. The last one you flew stays where you left it. Flying does not count in the challenges.
+
+**Explosions:** a rocket blows up any car or helicopter it hits. So does a crash that is hard enough: running into a wall at about 40 mph, or into another car at a combined 50. A battered car goes off sooner, a car right next to an explosion goes off too, and in a challenge yours can take more. If you are in it you are thrown clear; there is no health to lose. A blast also throws you about, which makes a rocket at your feet a way up.
 
 **Day and night:** a day lasts 30 minutes and starts at 15:37. The time is under the speed in the corner. The tuning drawer sets **Time of day** and **Length of a day**, or stops the clock (**Time passes by itself**).
 
-**Home:** you start in the apartment, and R or **Home** on the map takes you back. Walk in and out through the terrace doors, or use the lift: the street door is under the canopy at the south end of the park. A green house marks it on the maps, and an orange square marks the last car you drove.
+**Home:** you start in the apartment, and R or **Home** on the map takes you back. Walk in and out through the terrace doors, or use the lift: the street door is under the canopy at the south end of the park. A green house marks it on the maps, an orange square marks the last car you drove, and an H marks each helicopter.
 
 **Challenges:** six each time, three on webs (blue beams, on rooftops) and three by car (violet beams, on side streets). Each three are a **time trial** to one far-off finish by any route, a **ring run** across part of the city, and a **loop** round a few blocks.
 
@@ -129,7 +137,9 @@ src/
     model.ts             car bodies stretched over those outlines
     Vehicle.ts           one loose car: springs, tyres, walls, posts
     Fleet.ts             getting in, crashes, explosions, pulling cars with webs
-    FleetView.ts         drawing loose cars, denting and burning them
+    FleetView.ts         drawing loose cars and helicopters, denting and burning them
+    Copter.ts            a helicopter: lift, lean, turning, landing
+    helicopter.ts        its body, cabin and rotors, as shapes
     poles.ts             lamp posts and traffic lights that topple
     effects.ts           smoke, fire, sparks, broken glass, tyre marks
   rocket/
@@ -154,6 +164,7 @@ src/
     furniture.ts         everything in it, piece by piece
     apartment.ts         its light, glass, doors and terrace
     kit.ts               the building blocks for furniture
+    helipads.ts          the landing pads and their lights
     ground.ts  props.ts  steam.ts  rng.ts  City.ts
   ui/
     MapView.ts           the mini-map, the big map and teleporting
@@ -167,7 +178,7 @@ public/                  the icon and name for the Home Screen
   deploy.yml             builds and publishes the website
 ```
 
-`physics/`, `PlayerController.ts`, `Vehicle.ts`, `Fleet.ts`, `courses.ts` and `Challenges.ts` know nothing about graphics, so they can be changed or tested on their own.
+`physics/`, `PlayerController.ts`, `Vehicle.ts`, `Copter.ts`, `Fleet.ts`, `courses.ts` and `Challenges.ts` know nothing about graphics, so they can be changed or tested on their own.
 
 ## How the body moves
 
@@ -184,6 +195,7 @@ There are no animation files. `moves.ts` describes each movement as a pose worke
 - **Until something happens.** When you get into a car, web it or hit it, that car leaves the crowd and becomes a `Vehicle`: a rigid body on four springs, with grip for each tyre. At most 26 are loose at once. Wrecks far away are tidied up and go back to their place in the traffic.
 - **Crashes** are settled corner against body, by weight. A hard knock pushes the metal in around the spot that was hit, breaks lamps and cracks glass. Everything still drives, however bad it looks, until it blows up. Lamp posts and traffic lights topple; trees do not. A car on its roof rolls itself back over.
 - **Webs on cars.** A pulled car goes straight up the front of the building until nothing is in the way, then in over the edge, to a flat place beside you that it fits in. With no such place it hangs on the web until you let go.
+- **Helicopters** are the same rigid body with a rotor instead of springs. The keys ask for a speed and a turn, and `Copter.ts` works out how far to lean to get there and how hard the rotor has to pull. So it banks into bends, tips back to brake and holds still when you let go, while a knock still sends it spinning. The tips of the blades are solid only while they turn.
 
 ## How the light works
 
@@ -224,7 +236,8 @@ Tick **Show web search and rope** in the drawer to watch it: dots are the offers
 - **Feel:** drag sliders until it is right, then copy the numbers into `tuning` at the top of `src/config.ts`. `MOVE` and `SWING` below it hold the finer controls.
 - **Automatic webs:** tick **Webs let go by themselves** in the drawer to have a held web release at the top of each swing and roll into the next.
 - **Your home:** move furniture in `src/city/home.ts` (what you bump into) and `src/city/furniture.ts` (what you see). Lamps are in `home.ts` too, and the light follows them.
-- **Your garage:** weight, power and grip of each car are in `src/cars/kinds.ts`.
+- **Your garage:** weight, power and grip of each car are in `src/cars/kinds.ts`, and so are the speeds of the helicopters (`pace`).
+- **Landing pads:** where they are wanted is the `PADS` list in `src/city/layout.ts`. Each goes on the nearest roof with room for it.
 - **Challenges:** lengths, ring sizes (`RADIUS`) and medal times (`timesFor`) are in `src/challenges/courses.ts`.
 - **More clothes:** add a name to `CHOICES` in `src/player/outfit.ts` and its shape to `src/player/body.ts`. The menu picks it up by itself.
 - **A different city:** change `CITY_SEED` in `src/city/City.ts`. The starting tower and the first few corners stay put; those are placed by hand (`OPENING` in `layout.ts`) so the first swing always works.
